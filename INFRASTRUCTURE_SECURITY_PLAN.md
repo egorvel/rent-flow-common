@@ -1,0 +1,288 @@
+# Kafka and Redis security implementation plan
+
+Status: proposed implementation sequence. This document authorizes planning only; implementation
+should use separate Common-, Pricing-, Inventory- and Reservation-scoped requests.
+
+Implement service identities, permissions and encrypted connections during local development,
+then carry the same security model into production with different credentials, certificates
+and deployment networking. Preserve IDE runs, existing data and the normal startup workflow.
+This is a focused subset of [Phase 7 in the security plan](../SECURITY_PLAN.md#phase-7--infrastructure-hardening-before-production-exposure).
+Production ingress, Keycloak operations, PostgreSQL hardening and deployment availability remain
+separate workstreams.
+
+## Project responsibilities and order
+
+| Project | Responsibility |
+| --- | --- |
+| [Common](.) | Networks, Redis/Kafka servers, credentials/certificates, user and ACL provisioning, local tools, exporters, combined verification |
+| [Pricing](../rent-flow-pricing/) | Redis authentication/TLS configuration, cache permission requirements, IDE/standalone setup and service tests |
+| [Inventory](../rent-flow-inventory/) | Kafka consumer and DLT producer configuration, group/producer permissions, IDE/standalone setup and service tests |
+| [Reservation](../rent-flow-reservation/) | Kafka outbox producer configuration, producer permissions, IDE/standalone setup and service tests |
+
+| Increment | Implementation order | Completion gate |
+| --- | --- | --- |
+| 0. Shared setup | Common | Repeatable private credential/certificate generation and delivery |
+| 1. Network restrictions | Common | Required connections work; unrelated containers cannot reach Redis/Kafka |
+| 2. Redis users and ACLs | Common preparation → Pricing → Common enforcement | Cache works with restricted credentials; unauthorized operations fail |
+| 3. Kafka identities, ACLs and TLS | Common preparation → Inventory → Reservation → Common enforcement | Real secured publication, consumption, DLT and recovery work |
+| 4. Redis TLS and lifecycle verification | Common preparation → Pricing → Common enforcement and integrated checks | Encrypted Redis access, rotation/recovery and complete stack acceptance |
+
+Common preparation creates configuration, tooling and isolated fixtures. Enable a dependency's
+new security requirements in the normal stack only after its callers and operational tools are
+ready. Keep each intermediate default stack usable and run the applicable completion gate.
+Prepared service changes must remain compatible with the existing stack until the coordinated
+configuration cutover; the completed secured setup must have no automatic unauthenticated fallback.
+
+## 0. Prepare credentials, certificates and local tooling
+
+**Owner: Common. Do this before enabling authentication or TLS.**
+
+The following design decisions are agreed for implementation. This phase prepares generation,
+delivery and lifecycle tooling; authentication, ACL and TLS enforcement remain in the later
+dependency-specific increments.
+
+| Decision | Agreed approach |
+| --- | --- |
+| Command interface | Extend `scripts/local-dev.sh` with explicit setup operations backed by Common-owned infrastructure modules; retain dependency-specific operations where needed. |
+| Private state | Use ignored `.secrets/infrastructure/`, separate from Keycloak's `.secrets/security/`, with an explicit state-directory override for isolated tests and alternate local installations. |
+| Development CA | Use one development CA per local infrastructure state, with separate Redis and Kafka server certificates and private keys. |
+| Certificate names | Cover the actual connection names: Kafka's `rentflow-kafka` and `localhost`, and Redis's `rentflow-redis` and `localhost`; include an IP SAN for `127.0.0.1` when IP-based connections are supported. |
+| IDE delivery | Generate per-application files or links compatible with each service's `.secrets/ide/` config-tree import; preserve existing OIDC delivery. |
+
+- Separate initialization, explicit policy application, recipient delivery and rotation operations.
+  Initialization creates missing private state; delivery refreshes selected recipient files without
+  rotating source credentials. Ordinary startup must not rotate credentials or implicitly apply
+  policy changes. Exact command syntax remains to be finalized; these are proposed interfaces,
+  not commands already available today. Live Redis and Kafka policy enforcement belongs to
+  increments 2 and 3 respectively.
+- Generate missing credentials once in ignored private files. Repeated initialization preserves
+  existing values and the CA identity; rotation is explicit. Keep Kafka/Redis credentials separate
+  from HTTP/OIDC client secrets and from each other. Incomplete or inconsistent existing CA/key
+  material must produce a clear recovery error rather than silently replacing the CA.
+- Define separate runtime, monitoring and administration identities. Applications receive only
+  their own runtime credentials; provisioning tools receive administrative credentials. Prepare
+  for the proposed Redis identities `pricing-cache`, `redis-monitor`, `redis-admin` and Kafka
+  identities `reservation-events`, `inventory-events`, `kafka-monitor`, `kafka-provisioner`.
+  Broker/controller identity material remains separate from Kafka application identities;
+  exact permissions and control-plane authentication are finalized in their later increments.
+- Prepare a local development CA and server certificate generation. Include the actual host
+  and container connection names in certificate SANs and prepare client trust configuration.
+  Keep hostname verification enabled and use application/tool-specific trust configuration
+  without modifying global workstation or JVM trust stores. Redis certificate issuance and TLS
+  activation remain scheduled for increment 4. Production uses separately managed certificate
+  material and must not reuse the development CA or credentials.
+- Deliver credentials and trust configuration through private files/config-tree properties and
+  read-only container mounts. Reuse the existing UID-aware recipient delivery approach: private
+  host-owned source files (directories `0700`, secrets `0600`) and separate recipient copies
+  readable only by their intended runtime user. Application recipient copies use UID `10001`
+  and mode `0400`; verify actual runtime UIDs for Redis, Kafka and exporters before delivery.
+  Never place passwords or private keys in tracked files, command arguments or diagnostic output.
+- Provide application-specific IDE files and CLI configuration so developers do not have to
+  copy credentials into run configurations or type passwords on each startup. CLI wrappers read
+  private configuration files; command arguments may contain file paths, never credential values.
+  Each application/exporter receives only its own identity and required trust material; servers
+  receive their own certificate/key. Public CA certificates may be shared with clients; the CA
+  private key stays with provisioning tooling. Service-side configuration support is delivered
+  through the later service-scoped requests.
+
+**Still to finalize:** exact operation/property/override names, certificate lifetimes and explicit
+renewal commands with expiry diagnostics. Select Kafka's SCRAM mechanism and verify broker/controller
+authentication/bootstrap during increment 3. Complete credential/certificate rotation and reload
+verification during increment 4; initialization must never perform implicit rotation.
+
+**Verify:** fresh initialization, repeat initialization, interrupted setup recovery, appropriate
+file permissions and intended runtime-user container readability. Reinitialization preserves
+credentials and the CA; recovery never silently replaces inconsistent security material. No existing
+volume or credential is silently reset or reformatted. Test helpers must use separate disposable
+projects, state directories, credentials and certificates, with cleanup on success and failure.
+
+## 1. Restrict network reachability
+
+**Owner: Common. No Java source change should be needed for this increment.**
+
+Replace the shared network access to Redis and Kafka with explicit memberships:
+
+| Dependency network | Members |
+| --- | --- |
+| Cache | Redis, Pricing, Redis exporter; explicitly attached maintenance/test tools when needed |
+| Messaging | Kafka, Inventory, Reservation, Kafka exporter; explicitly attached maintenance/test tools when needed |
+
+- Attach Redis and Kafka only to their required dependency networks. Leaving them on the shared
+  application network would preserve access from unrelated services.
+- Keep application HTTP communication, Keycloak, PostgreSQL and telemetry connections working
+  through their appropriate networks. Exporters also need a metrics path from Prometheus;
+  attaching an exporter must not attach Redis/Kafka themselves to every monitoring network.
+- Retain loopback-only host publications for Redis `6379` and Kafka's host listener `9092`,
+  with configurable ports, so IDE applications and local tools continue to connect.
+- Keep Kafka's container client listener `19092` unpublished. Keep controller `29093`
+  unpublished and restrict its reachability separately: sharing a network grants access to
+  all listening ports. For the current combined broker/controller node, evaluate a loopback
+  controller binding with matching quorum configuration; verify startup and restart behavior.
+- Preserve the separate identity-database network. Bind application host ports to `127.0.0.1`
+  for the default workstation setup as well.
+
+**Verify in Common:** allowed host/container connections, denied access from unrelated containers,
+Kafka advertised addresses, identity access, exporter scrapes and the combined smoke suite.
+Network checks must target actual dependency addresses so DNS failure alone cannot satisfy a
+denial assertion. Do not claim network separation prevents access by the Docker host/admin.
+
+Reference: [Compose networks](https://docs.docker.com/reference/compose-file/networks/).
+
+## 2. Introduce Redis users and ACLs
+
+**Order: Common preparation → Pricing client support → Common enforcement.**
+
+### Common preparation
+
+- Define proposed users `pricing-cache`, `redis-monitor` and `redis-admin`, each with a separate
+  generated credential. Disable anonymous/default unauthenticated access at enforcement.
+- Prepare a rendered private ACL file and the configuration/mounts needed to load it.
+- Restrict Pricing to its `rentflow:pricing:*` key namespace and required commands. Derive the
+  allowlist from actual single/batch reads, writes, expiry, invalidation and client initialization.
+  Key patterns alone do not constrain database-wide commands such as `FLUSHALL`.
+- Give the exporter only the permissions needed for its configured metrics. Use the admin
+  identity for explicit maintenance and smoke data inspection that exceeds runtime permissions.
+- Prepare an isolated authenticated Redis fixture before changing the normal server default.
+
+### Pricing changes
+
+- Configure Redis username/password through supported Spring configuration, using private
+  files for credentials. Update IDE instructions and standalone Compose delivery as well.
+- Test the actual `RedisCacheManager` and batch `RedisTemplate` paths with the restricted user.
+  Include cache hits, misses, TTL, mutation invalidation and connection initialization.
+- Preserve current optional-cache behavior, HTTP authorization and PostgreSQL fallback.
+  Authentication or ACL errors must remain visible in bounded operational diagnostics, even
+  when requests successfully fall back to PostgreSQL.
+
+### Common enforcement and acceptance
+
+- Enable the ACL configuration and deliver Pricing's runtime credential. Update Redis health
+  checks, the exporter, host tools and smoke scripts to use appropriate identities.
+- Verify missing/wrong credentials fail; Pricing cannot access an unrelated key, change ACLs,
+  reconfigure Redis or flush the database. Verify the monitor cannot write cache values.
+- Assert positive cache population/hits directly: a successful fallback response must not hide
+  a broken credential or incomplete allowlist.
+- Recheck Redis outage/recovery, application restart, HTTP permissions and the combined suite.
+
+This increment initially retains the current local unencrypted transport. TLS is completed in
+increment 4; authentication alone does not protect traffic from interception.
+
+References: [Redis ACLs](https://redis.io/docs/latest/operate/oss_and_stack/management/security/acl/),
+[Redis security](https://redis.io/docs/latest/operate/oss_and_stack/management/security/),
+[Spring Data Redis cache behavior](https://docs.spring.io/spring-data/redis/reference/redis/redis-cache.html).
+
+## 3. Introduce Kafka identities, ACLs and TLS
+
+**Order: Common preparation → Inventory → Reservation → Common enforcement.**
+
+### Common preparation
+
+- Configure both application client listeners, host `9092` and container `19092`, for
+  `SASL_SSL` with SCRAM-SHA-256 or SCRAM-SHA-512. Select one mechanism during detailed design.
+  Certificates must cover the advertised connection names for both IDE and container clients.
+- Protect broker/controller communication with its own authenticated TLS identity. Verify the
+  supported mechanism and bootstrap order on the pinned Kafka release; client SCRAM settings
+  must not be assumed sufficient for the control plane. Retain the current single-node topology.
+- Define proposed identities `reservation-events`, `inventory-events`, `kafka-monitor` and
+  `kafka-provisioner`, separate from broker/controller identities and HTTP/OIDC credentials.
+- Enable Kafka's KRaft authorizer with deny-by-default permissions and an explicitly restricted
+  administration identity. Define literal topic/group permissions before enabling enforcement.
+- Move secured local topic provisioning to Common tooling using the provisioning identity.
+  Service repositories remain owners of topic names, partition counts and retention contracts;
+  Common must preserve those settings when provisioning them.
+- Design and rehearse both fresh-volume and retained-volume credential provisioning. Preserve
+  cluster ID, topics and messages; never reformat an existing metadata/data volume implicitly.
+- Prepare an isolated secured broker fixture for the two services' implementation work.
+
+### Runtime permission contract
+
+| Identity | Required scope |
+| --- | --- |
+| Reservation | Publish to `rentflow.reservation.cancelled.v1`; required metadata and idempotent producer operations |
+| Inventory | Consume that topic with `rentflow.inventory.reservation-cancellation.v1`; publish to `rentflow.inventory.reservation-cancellation.dlt.v1`; required metadata and producer operations |
+| Monitor | Only metadata/group/offset operations required by the configured exporter |
+| Provisioner/operator | Explicit topic/configuration and security maintenance; held outside application containers |
+
+Confirm the exact ACL set with the real clients. Both applications currently enable producer
+idempotence. Runtime users must not gain general topic creation, deletion, ACL administration or
+permission to consume arbitrary groups. DLT inspection/replay uses an explicit operator identity.
+
+### Inventory changes first
+
+- Supply Kafka authentication and trust configuration to the consumer, DLT producer and any
+  remaining KafkaAdmin usage. Use private files for credentials and retain hostname verification.
+- Replace the current local DLT `NewTopic` provisioning path with the external provisioning
+  contract. Retain normal local startup without granting its runtime identity admin privileges.
+- Update standalone Compose, IDE setup and service tests. Verify real secured consumption,
+  idempotent DLT publication, retries, duplicate handling, restart and broker recovery.
+
+### Reservation changes second
+
+- Supply equivalent authentication/trust configuration to the outbox producer and any remaining
+  KafkaAdmin usage. Remove the local cancellation-topic `NewTopic` provisioning path once Common
+  tooling is ready to supply it.
+- Update standalone Compose, IDE setup and tests. Preserve transactional outbox behavior,
+  idempotent production, cancellation/expiry processing and recovery after broker failure.
+
+### Common enforcement and acceptance
+
+- Enable the secured broker configuration and service recipients together. Update health checks,
+  `local-kafka.sh`, topic provisioning, exporters and all Kafka smoke commands for authentication
+  and CA trust. No unauthenticated client listener may bypass the completed policy.
+- Verify wrong/missing credentials, untrusted certificates and hostname mismatches fail.
+  Verify valid identities cannot publish to an unrelated topic, join an unrelated consumer group,
+  or perform unauthorized administration. Test that Inventory cannot impersonate the Reservation
+  publisher on the cancellation topic.
+- Exercise actual cancellation → outbox → Kafka → Inventory release, expiry, duplicate suppression,
+  DLT delivery, broker restart/outage recovery, observability and retained-volume recreation.
+- Do not weaken application authorization, disable idempotence or widen ACLs to make tests pass.
+
+References: [Kafka SASL/SCRAM](https://kafka.apache.org/43/security/authentication-using-sasl/),
+[Kafka ACLs](https://kafka.apache.org/43/security/authorization-and-acls/),
+[Kafka TLS](https://kafka.apache.org/43/security/encryption-and-authentication-using-ssl/),
+[Kafka listeners](https://kafka.apache.org/43/security/listener-configuration/).
+
+## 4. Complete Redis TLS and verify the operational workflow
+
+**Order: Common TLS preparation → Pricing → Common enforcement and integrated verification.**
+
+- **Common:** issue Redis's server certificate through the local CA tooling, covering its host
+  and container connection names. Prepare exporter/CLI/health-check trust configuration.
+- **Pricing:** enable TLS and CA/hostname verification for both cache access paths. Add service
+  tests for valid trust, untrusted certificates and hostname mismatch. Preserve visible cache
+  degradation and PostgreSQL fallback when a connection cannot be established.
+- **Common:** switch Redis and all its clients to TLS together, then disable its plaintext
+  listener. Use the existing Redis users for authentication; client certificates are not required
+  for application identity in this increment. Verify the Redis TLS client-authentication setting
+  explicitly rather than relying on its default.
+- **Common, then affected service repositories:** finish explicit per-identity credential and
+  certificate rotation/reload procedures, including necessary connection-pool or process restarts.
+  Verify old credentials are rejected on new connections and other identities still work. Document
+  how existing authenticated connections are handled; file replacement does not imply hot reload.
+- Rehearse first-time setup, ordinary stop/start, IDE runs, command-line inspection, interrupted
+  provisioning recovery and retained-volume recreation. No daily password copying, repeated
+  certificate generation, global trust-store modification or data reset should be needed.
+- Keep local and production secrets/CAs separate. Production can reuse the permission contracts
+  and tests while supplying credentials/certificates through its own deployment secret manager.
+
+Reference: [Redis TLS](https://redis.io/docs/latest/operate/oss_and_stack/management/security/encryption/).
+
+## Verification and delivery rules
+
+- Each modified Java repository runs its required full Maven verification lifecycle and applicable
+  container tests. Include positive and negative authentication/permission/TLS tests with real
+  Redis/Kafka fixtures; configuration-only assertions do not establish interoperability.
+- Whenever Common's `compose.yaml` changes, run `./scripts/container-smoke-test.sh` from Common's
+  root and require **`Combined container smoke verification passed`** before declaring completion.
+- Keep the existing HTTP/OIDC, cache, cancellation/expiry, persistence and observability checks.
+  Update test helpers, maintenance scripts and exporters in the same increment as their dependency.
+- Use isolated test resources and verify cleanup on success and failure. Never apply fault
+  injection, volume resets or security-policy experiments to the developer's running stack.
+- Update short setup/operation instructions in each affected README; put detailed policy and
+  acceptance evidence in the relevant security specifications. Review service-specific policy
+  details in the owning repository before changing its implementation.
+
+The finished local workflow should still be: initialize private infrastructure state once,
+start dependencies through Common, and run applications in Compose or the IDE with their own
+credential/trust files. Future startup-command additions and exact property names are finalized
+by the implementation work rather than assumed to exist from this plan.
