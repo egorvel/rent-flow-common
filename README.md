@@ -73,6 +73,49 @@ stopping preserves data. Applications start separately.
 | Redis | `localhost:6379` | `rentflow-redis:6379` |
 | Keycloak | `auth.rentflow.test:8180` | `auth.rentflow.test:8180` |
 
+### Prepare Redis/Kafka security material (Phase 0)
+
+Requires OpenSSL 3 and Python 3.10+ in addition to the existing Docker/Compose prerequisites.
+Initialize once, then verify the staged private files:
+
+```bash
+./scripts/local-dev.sh init
+./scripts/local-dev.sh verify
+```
+
+This creates ignored `.secrets/infrastructure/`: nine independent credentials, a development CA,
+a Kafka server certificate, per-application IDE files and CLI configuration. Repeating `init`
+preserves credentials and certificates and refreshes derived client files. Keycloak retains its
+separate `.secrets/security/` state. To select another state directory, export
+`INFRASTRUCTURE_STATE_DIR=/absolute/private/path` before these commands. The override is a shell
+variable, not read from `.env`; Compose still resolves its project/settings normally.
+
+Prepare recipient copies and test their read-only mounts with disposable, network-disabled
+containers (ensure the pinned images are available first):
+
+```bash
+docker compose --profile observability pull rentflow-redis rentflow-kafka rentflow-redis-exporter rentflow-kafka-exporter
+./scripts/local-dev.sh recipients apply
+./scripts/local-dev.sh verify --containers
+```
+
+Use `recipients apply inventory` to refresh just one recipient; other names are `pricing`,
+`reservation`, `redis-monitor`, `kafka-monitor` and `kafka`. Delivery descriptors under
+`runtime/<recipient>/delivery.json` list individual read-only mounts and the recipient's UID/GID.
+They are passive inventories; no override is applied to the running stack.
+
+Files under `ide/{pricing,inventory,reservation}/` are staged for later `.secrets/ide/` imports.
+**Keep them staged during Phase 0.** This command does not write to the service repositories or
+alter existing OIDC files. Kafka CLI `.properties.fragment` files intentionally omit the protocol
+and SCRAM mechanism pending Phase 3. Redis CLI JSON is input for the future secured wrapper;
+`redis-cli` does not read it directly. Never expand a password into command arguments.
+
+`policy plan` reports deferred enforcement; `policy apply` fails without changing servers.
+Authentication/ACLs, network restrictions and TLS activation remain in later increments.
+Routine `start`/`stop` behavior is unchanged. See the
+[Phase 0 contract and recovery instructions](SECURITY_SPEC.md#18-infrastructure-phase-0--2026-11-26)
+for certificate renewal, explicit local-only credential rotation and isolated acceptance tests.
+
 ### Run applications in your IDE
 
 Use the `local` profile and `SPRING_DATASOURCE_URL=jdbc:postgresql://localhost:5432/rentflow`.
@@ -149,6 +192,8 @@ Smoke tests require Linux host networking, Docker Compose, Python 3, `curl` and 
 | `./scripts/security-smoke-test.sh` | Keycloak policy, browser login and machine tokens |
 | `./scripts/security-smoke-test.sh --inventory` | Identity checks plus Inventory interoperability |
 | `./scripts/security-smoke-test.sh --pricing` | Inventory checks plus Pricing interoperability |
+| `python3 scripts/infrastructure/test_setup.py -v` | Phase 0 initialization, recovery, permissions, scoped files and real TLS trust/hostname checks |
+| `INFRASTRUCTURE_CONTAINER_TESTS=1 python3 scripts/infrastructure/test_setup.py -v` | Phase 0 checks plus disposable UID/read-only container delivery |
 | `python3 scripts/observability-smoke-test.py --ready-only` | Readiness of a running observability stack |
 
 Smoke suites use disposable projects and clean up their resources. Keep their ports free:

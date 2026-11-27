@@ -24,6 +24,17 @@ usage() {
 Usage: ${0} <command>
 
 Commands:
+  init           Prepare private infrastructure credentials, CA and staged client files.
+  recipients apply [name]
+                 Deliver read-only recipient files; optional name selects one recipient.
+  certificates issue|renew kafka
+                 Issue or explicitly renew Kafka's development server certificate.
+  policy plan|apply
+                 Report deferred enforcement; apply is unavailable until later phases.
+  rotate-credential <identity> --local-only
+                 Explicitly rotate an unprovisioned Phase 0 source credential.
+  verify [--containers]
+                 Check private state; optionally verify isolated container delivery.
   start          Start PostgreSQL, Kafka, Redis and Keycloak; wait until healthy.
   stop           Stop local infrastructure while preserving database and Kafka volumes.
   status         Show local infrastructure container status.
@@ -42,6 +53,13 @@ readonly COMMAND="${1:-help}"
 if (($# > 0)); then
     shift
 fi
+
+case "$COMMAND" in
+    init | recipients | certificates | policy | rotate-credential | verify)
+        command -v python3 >/dev/null 2>&1 || fail "python3 is required for infrastructure setup"
+        exec python3 "${SCRIPT_DIR}/infrastructure/manage.py" "$COMMAND" "$@"
+        ;;
+esac
 (($# == 0)) || fail "${COMMAND} does not accept arguments"
 
 case "$COMMAND" in

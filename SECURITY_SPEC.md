@@ -712,3 +712,157 @@ cutover for the destructive V6 remains separately managed as documented in secti
 optional observability demo does not acquire bearer tokens; its limitation is documented, while
 combined observability acceptance is authenticated. Broader Phase 5 operational/signing-key rotation
 and Phase 7 production hardening remain separate gates.
+
+## 18. Infrastructure Phase 0 — 2026-11-26
+
+This section implements increment 0 of [the Redis/Kafka infrastructure plan](INFRASTRUCTURE_SECURITY_PLAN.md#0-prepare-credentials-certificates-and-local-tooling).
+Its phase numbering is independent of the earlier HTTP/OIDC phases in this document. Common
+prepares local credential/certificate state and delivery; the normal Redis/Kafka servers,
+application configuration, networks, exporters and health checks retain their current behavior.
+No authentication, ACL or TLS enforcement is activated by this increment.
+
+### Ownership and private state
+
+`scripts/local-dev.sh` delegates explicit setup operations to `scripts/infrastructure/manage.py`.
+The modules use Python's standard library and OpenSSL 3. State defaults to ignored
+`.secrets/infrastructure/`; `INFRASTRUCTURE_STATE_DIR` is an exported shell override, independent
+of Keycloak's `SECURITY_STATE_DIR`. Relative overrides resolve against Common. Paths inside
+Common must remain under `.secrets/`; state paths containing symlinks, commas, backslashes or
+newlines are rejected. Infrastructure and Keycloak state cannot overlap.
+
+`settings.json` binds version-1 state to the rendered Compose project with `enforcement: false`.
+A changed project or state schema is rejected rather than retargeted. An exclusive operation
+lock prevents concurrent setup operations. Compose rendering is captured and never printed;
+initialization does not need daemon access, start services or touch Docker volumes.
+
+| Private artifact | Contract |
+| --- | --- |
+| `credentials/<identity>.password` | Independent, generated 384-bit random credentials; source files remain host-owned `0600` |
+| `certificates/ca/{key,cert}.pem` | One development CA per state; key remains with provisioning tooling |
+| `certificates/ca.sha256` | Persistent CA certificate identity; rejects missing/replaced CA state |
+| `certificates/kafka/<generation>/{key,cert}.pem` | Separate Kafka server key/certificate; `current` selects the generation |
+| `ide/<application>/` | Staged config-tree property files; no writes to sibling repositories or existing OIDC imports |
+| `cli/*.json`, `cli/*.properties.fragment` | Private, identity-specific Redis JSON and Kafka authentication/trust fragments |
+| `runtime/<recipient>/` | Selected UID-owned recipient copies and a passive read-only mount inventory |
+
+All private directories are host-owned `0700`. Existing source file ownership/modes, credential
+format, certificate/key consistency, CA trust and server names are validated. Writes use private
+temporary files, `fsync` and atomic replacement. Initialization creates missing credentials once,
+preserves existing values, and refreshes derived IDE/CLI files. Empty, insecure, symlinked or
+invalid existing credentials are errors, not requests to generate replacements.
+
+Redis identities are `pricing-cache`, `redis-monitor`, `redis-admin`. Kafka identities are
+`inventory-events`, `reservation-events`, `kafka-monitor`, `kafka-provisioner`, plus separate
+`kafka-broker` and `kafka-controller` credential material. Control-plane credentials are reserved
+material; the supported authentication mechanism/bootstrap is still a Phase 3 decision.
+Applications receive only their own runtime identity; administrative credentials remain in
+host-side CLI/provisioning files. Exact dependency permissions remain in later increments.
+
+### Development certificates and trust
+
+The CA and server keys use EC P-256 with SHA-256 signatures. The CA lasts 3650 days and has
+critical CA/key-signing constraints. Kafka server certificates last 90 days, have server-auth
+usage, and cover DNS SANs `rentflow-kafka`, `localhost` and IP SAN `127.0.0.1`. Issuance uses
+independent random serials. Redis names/generation support are prepared, but its certificate
+issuance command is deliberately unavailable until increment 4.
+
+`init` prepares the CA and first Kafka certificate. Repeated initialization/issuance validates
+and preserves both. Verification warns within 30 days of expiry; expired/invalid material fails
+with a bounded diagnostic. No workstation/JVM global trust store is changed. Client files
+reference only the CA certificate; no application or exporter receives a server or CA private key.
+Kafka's server recipient alone receives its leaf private key and broker/controller material.
+
+Explicit Kafka certificate renewal is:
+
+```bash
+./scripts/local-dev.sh certificates renew kafka
+./scripts/local-dev.sh recipients apply kafka
+./scripts/local-dev.sh verify --containers
+```
+
+Renewal creates a new leaf generation and atomically switches `current`, preserving the CA and
+previous private generations for recovery. It does not restart or reconfigure a server. Later
+TLS activation must define process reload/recreation and old-certificate handling. CA renewal
+and production certificate management remain separate operations; production must use different
+credentials and CA material.
+
+### Delivery and application handoff
+
+`recipients apply [name]` prepares all recipients or just `pricing`, `inventory`, `reservation`,
+`redis-monitor`, `kafka-monitor`, or `kafka`. It requires the pinned Redis/Kafka/exporter images
+already present. Source secrets stay host-owned. A network-disabled helper mounts only one
+selected recipient copy at a time to set ownership and mode `0400`. Applications use UID/GID
+`10001:10001`; Kafka/exporter users are resolved from the pinned images before delivery.
+The checked images resolve to Kafka `1000:1000`, Redis exporter `59000:59000` and Kafka exporter
+`65534:65534`. Redis's server user is `999:1000`; Redis server-key delivery remains for Phase 4.
+
+Each `delivery.json` records individual file bind mounts with `read_only: true`. Mounting a whole
+private state or recipient directory is unnecessary and would fail the intended isolation/UID
+model. The descriptors are passive inventories; tooling never applies them to Compose. Container
+verification mounts exactly the selected files, checks content/readability under the recipient
+UID, attempts chmod/writes that must fail, and proves an unrelated UID cannot read application copies.
+
+Pricing's staged config-tree files contain its Redis username/password and a PEM SSL bundle.
+Inventory/Reservation files contain their own SCRAM login-module configuration and PEM CA trust,
+including hostname verification (`https`). The login module supports the two proposed SCRAM
+mechanisms; neither a mechanism nor `security.protocol` is selected here. Service-scoped phases
+must complete and verify these settings before importing the staged files.
+
+Kafka CLI files are deliberately fragments, not runnable client configurations. Redis JSON must
+be consumed by a future secured wrapper; `redis-cli` has no generic JSON configuration input.
+Passwords/private keys are never expanded into command arguments or printed. Config-tree import,
+live CLI wrappers, exporter configuration, health checks and server enforcement are coordinated
+with their owning later increments. Existing OIDC imports and ordinary startup are preserved.
+
+### Explicit lifecycle and recovery
+
+`policy plan` reports that server enforcement is deferred. `policy apply` fails explicitly and
+does not contact a dependency. No Redis ACL or Kafka user/topic provisioning is implemented here.
+
+`rotate-credential <identity> --local-only` explicitly replaces one **unprovisioned Phase 0** source
+credential and refreshes derived host files; `recipients apply` refreshes container copies afterward.
+The flag is mandatory. This operation never authenticates to a server, revokes a credential or
+closes a connection. Before later enforcement, replace this local-only lifecycle with coordinated
+server provisioning/rotation. Complete server rejection/reload/connection tests in increment 4.
+
+For interrupted initialization, rerun `init`: existing complete CA/certificates and valid
+credentials are preserved, missing credentials are generated, and derived files are refreshed.
+Incomplete or inconsistent CA material requires explicit recovery. A missing CA directory or
+identity record in retained state is an error, and a different valid CA pair is rejected by the
+persisted certificate fingerprint. `.ca.pending` records an
+interrupted CA creation and blocks further initialization. Inspect it privately: if the original
+complete pair is present, validate its key match/self-signature before explicitly promoting it to
+`ca` only when that destination is absent. Otherwise restore the original complete pair from a
+private backup, including its `ca.sha256` record if missing. Never discard a previously distributed
+CA or silently generate a replacement.
+Leaf renewal retains earlier generations; an operator can explicitly restore a validated earlier
+`current` reference and refresh recipient copies. Setup/recovery never formats or resets a volume.
+
+### Acceptance
+
+```bash
+INFRASTRUCTURE_CONTAINER_TESTS=1 python3 scripts/infrastructure/test_setup.py -v
+```
+
+The suite uses unique temporary projects/state, separate credentials/CAs, ephemeral loopback TLS
+listeners and disposable `docker run --rm --network none` delivery helpers. It never starts the
+developer stack, publishes dependency ports, or creates/resets volumes. Temporary state is cleaned
+on success and failure. Assertions compare private material through hashes/bounded checks rather
+than exposing credential values in failure diagnostics.
+
+Acceptance covers fresh/repeat initialization, interrupted recovery, missing/replaced CA and
+CA/key mismatch rejection, concurrent-operation and state-alias/Keycloak-overlap rejection,
+permissions/empty credentials/symlink rejection, project-target rejection, scoped source rotation,
+explicit leaf renewal, expiry warnings/failure without implicit renewal, per-application credential
+isolation, and real TLS success for all three
+Kafka names plus denial for untrusted CA and hostname mismatch. Container acceptance checks every
+recipient's UID, content and read-only mounts, denial to an unrelated UID, repeat delivery and
+preservation of all source credentials/certificates. This is setup acceptance; secured Redis/Kafka
+protocol interoperability and permissions remain the later increments' gates.
+
+Verification on 2026-11-26: all 18 acceptance tests passed with Docker delivery enabled. The
+container test passed again after strengthening read-only checks to reject owner chmod as well
+as writes. Cleanup read-back found no test containers or private temporary state. Shell/Python
+syntax, local README/plan file links and whitespace checks passed. `compose.yaml`, developer
+private state and sibling repositories were unchanged; the combined stack smoke gate was not
+required for this increment because Compose was unchanged.

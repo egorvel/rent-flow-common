@@ -1,7 +1,8 @@
 # Kafka and Redis security implementation plan
 
-Status: proposed implementation sequence. This document authorizes planning only; implementation
-should use separate Common-, Pricing-, Inventory- and Reservation-scoped requests.
+Status: Common increment 0 implemented; increments 1–4 remain proposed. Implementation uses
+separate Common-, Pricing-, Inventory- and Reservation-scoped requests; completing increment 0
+does not authorize later increments.
 
 Implement service identities, permissions and encrypted connections during local development,
 then carry the same security model into production with different credentials, certificates
@@ -85,10 +86,17 @@ dependency-specific increments.
   private key stays with provisioning tooling. Service-side configuration support is delivered
   through the later service-scoped requests.
 
-**Still to finalize:** exact operation/property/override names, certificate lifetimes and explicit
-renewal commands with expiry diagnostics. Select Kafka's SCRAM mechanism and verify broker/controller
-authentication/bootstrap during increment 3. Complete credential/certificate rotation and reload
-verification during increment 4; initialization must never perform implicit rotation.
+**Implemented interface:** `local-dev.sh init`, `recipients apply [name]`, `verify [--containers]`,
+`certificates issue|renew kafka`, `policy plan|apply` (live apply is explicitly unavailable), and
+`rotate-credential <identity> --local-only` for unprovisioned Phase 0 source credentials. Private
+state uses the exported `INFRASTRUCTURE_STATE_DIR` override. The development CA lasts 3650 days;
+Kafka server certificates last 90 days, with expiry warnings within 30 days. See the
+[implementation contract and acceptance](SECURITY_SPEC.md#18-infrastructure-phase-0--2026-11-26)
+for staged property files, delivery, rotation limits and recovery.
+
+**Still to finalize:** select Kafka's SCRAM mechanism and verify broker/controller
+authentication/bootstrap during increment 3. Complete coordinated server credential/certificate
+rotation and reload verification during increment 4; initialization never performs implicit rotation.
 
 **Verify:** fresh initialization, repeat initialization, interrupted setup recovery, appropriate
 file permissions and intended runtime-user container readability. Reinitialization preserves
