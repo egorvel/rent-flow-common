@@ -106,6 +106,7 @@ services:
 
   rentflow-redis:
     image: redis:8.10.2-alpine
+    networks: [cache]
     ports:
       - "127.0.0.1:${REDIS_PORT:-6379}:6379"
     healthcheck:
@@ -117,6 +118,7 @@ services:
 
   rentflow-kafka:
     image: apache/kafka:4.3.1
+    networks: [messaging]
     environment:
       KAFKA_NODE_ID: 1
       KAFKA_PROCESS_ROLES: broker,controller
@@ -147,6 +149,7 @@ services:
       start_period: 20s
 
   inventory:
+    networks: [default, messaging]
     build:
       context: ../rent-flow-inventory
       dockerfile: Dockerfile
@@ -174,9 +177,10 @@ services:
       rentflow-postgres:
         condition: service_healthy
     ports:
-      - "${INVENTORY_PORT:-8080}:8080"
+      - "127.0.0.1:${INVENTORY_PORT:-8080}:8080"
 
   pricing:
+    networks: [default, cache]
     build:
       context: ../rent-flow-pricing
       dockerfile: Dockerfile
@@ -208,13 +212,14 @@ services:
       rentflow-postgres:
         condition: service_healthy
     ports:
-      - "${PRICING_PORT:-8081}:8080"
+      - "127.0.0.1:${PRICING_PORT:-8081}:8080"
     labels:
       rentflow.observability.collect: "true"
       rentflow.observability.service: rent-flow-pricing
       rentflow.observability.environment: ${OBSERVABILITY_ENVIRONMENT:-local}
 
   reservation:
+    networks: [default, messaging]
     build:
       context: ../rent-flow-reservation
       dockerfile: Dockerfile
@@ -246,7 +251,7 @@ services:
       rentflow-postgres:
         condition: service_healthy
     ports:
-      - "${RESERVATION_PORT:-8082}:8080"
+      - "127.0.0.1:${RESERVATION_PORT:-8082}:8080"
     labels:
       rentflow.observability.collect: "true"
       rentflow.observability.service: rent-flow-reservation
@@ -328,11 +333,13 @@ services:
 
   rentflow-redis-exporter:
     image: oliver006/redis_exporter:v1.93.0
+    networks: [default, cache]
     profiles: [observability]
     command: ["--redis.addr=redis://rentflow-redis:6379"]
 
   rentflow-kafka-exporter:
     image: danielqsj/kafka-exporter:v1.10.0
+    networks: [default, messaging]
     profiles: [observability]
     command:
       - --kafka.server=rentflow-kafka:19092
@@ -352,6 +359,10 @@ volumes:
   rentflow-grafana-data:
 
 networks:
+  cache:
+    driver: bridge
+  messaging:
+    driver: bridge
   identity-db:
     internal: true
 

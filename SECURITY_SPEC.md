@@ -866,3 +866,72 @@ as writes. Cleanup read-back found no test containers or private temporary state
 syntax, local README/plan file links and whitespace checks passed. `compose.yaml`, developer
 private state and sibling repositories were unchanged; the combined stack smoke gate was not
 required for this increment because Compose was unchanged.
+
+## 19. Infrastructure Phase 1 — 2026-11-27
+
+Common implements the connection contract in
+[infrastructure increment 1](INFRASTRUCTURE_SECURITY_PLAN.md#1-restrict-network-reachability)
+through explicit Compose network membership. Java sources, credentials, server authentication,
+ACLs and TLS configuration remain outside this increment.
+
+| Network | Permanent membership |
+| --- | --- |
+| `cache` | `rentflow-redis`, `pricing`, `rentflow-redis-exporter` |
+| `messaging` | `rentflow-kafka`, `inventory`, `reservation`, `rentflow-kafka-exporter` |
+| `default` | Existing HTTP/database/identity-provider/telemetry services, applications and dependency exporters; excludes Redis and Kafka |
+| `identity-db` | Existing Keycloak and identity PostgreSQL membership; remains internal |
+
+The new networks use ordinary bridges, Compose project scoping and automatic addressing.
+There are no fixed global network names, subnets or container addresses, additional `internal`
+flags, or custom firewall changes. Exporters retain `default` membership for the existing
+Prometheus scrape endpoints, alongside their dependency network. Prometheus itself remains on
+`default`, without direct cache/messaging membership. Existing HTTP calls, application database
+connections, identity URLs, service DNS names and telemetry endpoints remain unchanged.
+
+Redis `6379`, Kafka's host listener `9092`, and the three application APIs publish only on host
+`127.0.0.1`, with existing host-port overrides preserved. Container clients continue using Redis
+`rentflow-redis:6379` and Kafka `rentflow-kafka:19092`. Kafka's internal client/controller ports
+remain unpublished. By the agreed scope, controller binding and quorum configuration remain
+unchanged: sharing `messaging` grants access to its listening ports, including `29093`.
+Controller authentication/TLS is still part of increment 3. These networks do not restrict the
+Docker host/admin or replace dependency identities, permissions and encryption.
+
+### Verification scope
+
+The existing combined smoke suite verifies actual Kafka publication/consumption and persisted
+messages, topic contracts, cache population/recovery, cancellation/expiry, HTTP/OIDC permissions,
+exporter scrapes, observability, restart and outage recovery before and after retained-volume
+recreation. These checks exercise the connections required by the applications and monitoring.
+
+By the user's 2026-11-30 decision, dedicated Docker network inspection/probes and Kafka storage-ID
+snapshots are removed without replacement checks. The connection matrix states the intended
+policy; the current suite does not assert denied direct-IP connections or separately verify host
+Kafka metadata and dependency port bindings. Compose membership and publications remain unchanged.
+
+The matrix in the infrastructure plan remains the deployment-independent policy. Kubernetes
+deployment will implement the corresponding rules through supported NetworkPolicies or the
+chosen managed-service network controls, with its own tests. This increment introduces no
+Kubernetes manifests or production Kafka topology changes.
+
+### Verification evidence — 2026-11-27
+
+From Common's root, `./scripts/container-smoke-test.sh` completed successfully and reported
+**`Combined container smoke verification passed`**. The run used the disposable
+`rentflow-common-smoke` project and alternate host ports: APIs `28080`–`28082`, application
+PostgreSQL `25432`, Redis `26379`, Kafka `29092`, Grafana `23000`, OTLP `24318`, and Keycloak/PKCE
+`28180`/`28765`. No developer stack was started, reset or modified.
+
+- Kafka message round trip/restart/persistence, topic contracts, cache population/recovery, cancellation/expiry,
+  HTTP/OIDC permissions and provider/dependency outage recovery all passed.
+- Exporter scrapes, service metrics, ECS logs, JDBC/HTTP traces, cross-service continuity, durable
+  outbox trace links, exemplars, dashboards and alerts passed before and after recreation.
+- Cleanup read-back found no test containers, networks, volumes or private temporary state.
+  Compose validation, shell/Python syntax, local README/plan file links and whitespace checks passed.
+
+The 2026-11-27 run also included the dedicated network and storage-ID checks that were subsequently
+removed on 2026-11-30. Its success is historical evidence, not a claim that those checks remain
+in the current suite.
+
+This completes Common infrastructure increment 1. Redis ACLs, Kafka identities/ACLs/TLS and Redis
+TLS remain separate increments. No Java source, sibling repository or private developer state
+was changed by this implementation.

@@ -111,10 +111,29 @@ and SCRAM mechanism pending Phase 3. Redis CLI JSON is input for the future secu
 `redis-cli` does not read it directly. Never expand a password into command arguments.
 
 `policy plan` reports deferred enforcement; `policy apply` fails without changing servers.
-Authentication/ACLs, network restrictions and TLS activation remain in later increments.
-Routine `start`/`stop` behavior is unchanged. See the
+Authentication/ACLs and TLS activation remain in later increments. Phase 0 commands only prepare
+private material; dependency network membership is configured separately in Compose as described below.
+See the
 [Phase 0 contract and recovery instructions](SECURITY_SPEC.md#18-infrastructure-phase-0--2026-11-26)
 for certificate renewal, explicit local-only credential rotation and isolated acceptance tests.
+
+### Dependency networks (Phase 1)
+
+Redis and Kafka use separate project-scoped bridge networks:
+
+| Network | Members |
+| --- | --- |
+| `cache` | Redis, Pricing, Redis exporter |
+| `messaging` | Kafka, Inventory, Reservation, Kafka exporter |
+
+Applications and dependency exporters also retain `default` for HTTP, PostgreSQL, Keycloak,
+telemetry and Prometheus scraping. Redis and Kafka themselves do not join `default`.
+The identity database retains its existing separate internal network.
+
+The combined smoke suite verifies cache use, Kafka event flows, exporter scrapes and application
+operations before and after retained-volume recreation. Dedicated Docker network probes are
+excluded. See the
+[network contract and verification](SECURITY_SPEC.md#19-infrastructure-phase-1--2026-11-27).
 
 ### Run applications in your IDE
 
@@ -188,7 +207,7 @@ Smoke tests require Linux host networking, Docker Compose, Python 3, `curl` and 
 
 | Command | Scope |
 | --- | --- |
-| `./scripts/container-smoke-test.sh` | Full secured stack, cancellation/expiry, cache, observability, outages and persistence |
+| `./scripts/container-smoke-test.sh` | HTTP security, cancellation/expiry, cache, observability, outages and persistence |
 | `./scripts/security-smoke-test.sh` | Keycloak policy, browser login and machine tokens |
 | `./scripts/security-smoke-test.sh --inventory` | Identity checks plus Inventory interoperability |
 | `./scripts/security-smoke-test.sh --pricing` | Inventory checks plus Pricing interoperability |

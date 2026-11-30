@@ -1,7 +1,7 @@
 # Kafka and Redis security implementation plan
 
-Status: Common increment 0 implemented; increments 1–4 remain proposed. Implementation uses
-separate Common-, Pricing-, Inventory- and Reservation-scoped requests; completing increment 0
+Status: Common increments 0 and 1 implemented; increments 2–4 remain proposed. Implementation uses
+separate Common-, Pricing-, Inventory- and Reservation-scoped requests; completing an increment
 does not authorize later increments.
 
 Implement service identities, permissions and encrypted connections during local development,
@@ -108,33 +108,77 @@ projects, state directories, credentials and certificates, with cleanup on succe
 
 **Owner: Common. No Java source change should be needed for this increment.**
 
+The following decisions are implemented in Common. The intended connection contract is documented
+and implemented with simple Compose separation so the same requirements can later be implemented
+and verified in Kubernetes. See the
+[implementation contract and acceptance evidence](SECURITY_SPEC.md#19-infrastructure-phase-1--2026-11-27).
+
+| Decision | Agreed approach |
+| --- | --- |
+| Shared application network | Retain `default` for existing HTTP, application PostgreSQL, Keycloak and telemetry communication. Applications also join their required dependency network. |
+| Dependency networks | Add project-scoped `cache` and `messaging` bridge networks with automatic addressing; use no fixed global network names, static subnets or static container IPs. |
+| External isolation | Use ordinary bridge networks for the two new networks; do not add `internal: true` or custom firewall machinery in this increment. Preserve the existing internal identity-database network. |
+| Monitoring | Attach each dependency exporter to `default` and its dependency network. Prometheus reaches exporters through `default` without joining the dependency networks. |
+| Host access | Retain loopback-only Redis/Kafka publications and bind application API publications to `127.0.0.1`, preserving configurable host ports. |
+| Maintenance/test tools | Attach tools explicitly to the dependency network they need; do not grant permanent broad membership. |
+| Kafka controller | Keep controller port `29093` unpublished and retain its current listener binding and quorum configuration. Separate controller-listener network restrictions are excluded from Phase 1. |
+| Verification scope | Use the existing application, Kafka, cache and observability smoke checks; do not maintain a dedicated Docker network inspection/probe framework. |
+
 Replace the shared network access to Redis and Kafka with explicit memberships:
 
 | Dependency network | Members |
 | --- | --- |
-| Cache | Redis, Pricing, Redis exporter; explicitly attached maintenance/test tools when needed |
-| Messaging | Kafka, Inventory, Reservation, Kafka exporter; explicitly attached maintenance/test tools when needed |
+| `cache` | Redis, Pricing, Redis exporter; explicitly attached maintenance/test tools when needed |
+| `messaging` | Kafka, Inventory, Reservation, Kafka exporter; explicitly attached maintenance/test tools when needed |
+
+Document this intended connection contract independently of the deployment mechanism:
+
+| Source | Destination | Required access |
+| --- | --- | --- |
+| Pricing, Redis exporter | Redis | Allow TCP `6379` |
+| Inventory, Reservation, Kafka exporter | Kafka client listener | Allow TCP `19092` |
+| Prometheus | Redis/Kafka exporters | Allow metrics access on TCP `9121` / `9308` respectively |
+| Host IDE applications and local tools | Published Redis/Kafka listeners | Allow loopback host access on configurable ports, defaulting to `6379` / `9092` |
+| Inventory, Reservation | Redis | Deny direct dependency access |
+| Pricing | Kafka | Deny direct dependency access |
+| Unrelated containers on `default` or another unrelated network | Redis/Kafka dependency addresses | Deny direct dependency access |
 
 - Attach Redis and Kafka only to their required dependency networks. Leaving them on the shared
   application network would preserve access from unrelated services.
 - Keep application HTTP communication, Keycloak, PostgreSQL and telemetry connections working
-  through their appropriate networks. Exporters also need a metrics path from Prometheus;
-  attaching an exporter must not attach Redis/Kafka themselves to every monitoring network.
+  through their existing networks. Preserve exporter scrape addresses by retaining their `default`
+  membership alongside the dependency membership; Redis and Kafka themselves leave `default`.
 - Retain loopback-only host publications for Redis `6379` and Kafka's host listener `9092`,
   with configurable ports, so IDE applications and local tools continue to connect.
-- Keep Kafka's container client listener `19092` unpublished. Keep controller `29093`
-  unpublished and restrict its reachability separately: sharing a network grants access to
-  all listening ports. For the current combined broker/controller node, evaluate a loopback
-  controller binding with matching quorum configuration; verify startup and restart behavior.
+- Keep Kafka's container client listener `19092` and controller `29093` unpublished. Sharing
+  `messaging` still grants access to Kafka's listening ports, including the controller; this
+  increment does not isolate the controller from messaging-network members. Preserve the current
+  combined broker/controller topology. Control-plane authentication/TLS remains in increment 3.
 - Preserve the separate identity-database network. Bind application host ports to `127.0.0.1`
-  for the default workstation setup as well.
+  for the default workstation setup as well. Access from other LAN devices requires an explicit
+  alternative deployment configuration.
 
-**Verify in Common:** allowed host/container connections, denied access from unrelated containers,
-Kafka advertised addresses, identity access, exporter scrapes and the combined smoke suite.
-Network checks must target actual dependency addresses so DNS failure alone cannot satisfy a
-denial assertion. Do not claim network separation prevents access by the Docker host/admin.
+**Kubernetes handoff:** the connection matrix and allowed/denied scenarios are the lasting contract.
+Compose network declarations are the local implementation; Kubernetes will need its own
+configuration and verification. For in-cluster dependencies, express the corresponding
+restrictions through Kubernetes NetworkPolicies with a networking implementation that enforces
+them. Decide production Kafka topology, controller connectivity and any managed-service networking
+during that deployment work. Do not build Kubernetes manifests or reproduce a production cluster
+topology as part of this increment.
 
-Reference: [Compose networks](https://docs.docker.com/reference/compose-file/networks/).
+**Verify in Common:** use the existing combined smoke suite to check real Kafka event flows,
+cache population/recovery, identity access, exporter scrapes, HTTP/database/telemetry flows,
+startup/restart and retained-volume recreation. Preserve Kafka's cluster ID, topics and messages
+through unchanged storage configuration. Dedicated network-isolation probes, exact topology
+inspection and storage-ID snapshots are excluded by the agreed verification scope. The connection
+matrix states the intended policy rather than claiming automated denial coverage.
+Use disposable projects/resources and verify cleanup; do not experiment on the developer's stack.
+Require **`Combined container smoke verification passed`** whenever `compose.yaml` changes.
+Do not claim network separation prevents access by the Docker host/admin. Authentication, ACL and
+TLS activation remain in their later increments.
+
+References: [Compose networks](https://docs.docker.com/reference/compose-file/networks/),
+[Kubernetes NetworkPolicies](https://kubernetes.io/docs/concepts/services-networking/network-policies/).
 
 ## 2. Introduce Redis users and ACLs
 
