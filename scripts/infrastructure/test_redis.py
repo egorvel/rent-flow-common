@@ -42,13 +42,16 @@ class RedisStateTests(Fixture, unittest.TestCase):
                          {"spring.data.redis.username", "spring.data.redis.password"})
         self.assertFalse((self.state / "staged-tls").exists())
         for identity in ("pricing-cache", "redis-monitor", "redis-admin"):
-            self.assertEqual(set(json.loads((self.state / "cli" / (identity + ".json")).read_text())),
-                             {"username", "password"})
+            self.assertFalse((self.state / "cli" / (identity + ".json")).exists())
         text = (self.state / "redis/users.acl").read_text()
         self.assertTrue(all(p.read_text().strip() not in text for p in (self.state / "credentials").glob("*.password")),
                         "ACL file contains a plaintext credential")
 
-    def test_init_retires_generated_tls_files_and_preserves_unrelated_state(self):
+    def test_init_retires_obsolete_generated_files_and_preserves_unrelated_state(self):
+        obsolete_cli = [self.state / "cli" / (identity + ".json")
+                        for identity in ("pricing-cache", "redis-monitor", "redis-admin")]
+        for path in obsolete_cli:
+            write(path, json.dumps({"username": path.stem, "password": "obsolete private copy"}) + "\n")
         names = ("spring.ssl.bundle.pem.infrastructure.truststore.certificate", "spring.data.redis.ssl.bundle")
         for relative in ("ide/pricing", "staged-tls/pricing"):
             for name in names:
@@ -61,6 +64,7 @@ class RedisStateTests(Fixture, unittest.TestCase):
             self.command("verify")
             self.assertEqual(before, self.sources())
             self.assertEqual(note.read_text(), "preserve this file\n")
+            self.assertTrue(all(not path.exists() for path in obsolete_cli))
             for relative in ("ide/pricing", "staged-tls/pricing"):
                 self.assertTrue(all(not (self.state / relative / name).exists() for name in names))
         note.unlink()

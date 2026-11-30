@@ -742,7 +742,7 @@ initialization does not need daemon access, start services or touch Docker volum
 | `certificates/ca.sha256` | Persistent CA certificate identity; rejects missing/replaced CA state |
 | `certificates/kafka/<generation>/{key,cert}.pem` | Separate Kafka server key/certificate; `current` selects the generation |
 | `ide/<application>/` | Staged config-tree property files; no writes to sibling repositories or existing OIDC imports |
-| `cli/*.json`, `cli/*.properties.fragment` | Private, identity-specific Redis JSON and Kafka authentication/trust fragments |
+| `cli/*.properties.fragment` | Private, identity-specific Kafka authentication/trust fragments |
 | `runtime/<recipient>/` | Selected UID-owned recipient copies and a passive read-only mount inventory |
 
 All private directories are host-owned `0700`. Existing source file ownership/modes, credential
@@ -809,8 +809,8 @@ including hostname verification (`https`). The login module supports the two pro
 mechanisms; neither a mechanism nor `security.protocol` is selected here. Service-scoped phases
 must complete and verify these settings before importing the staged files.
 
-Kafka CLI files are deliberately fragments, not runnable client configurations. Redis JSON must
-be consumed by a future secured wrapper; `redis-cli` has no generic JSON configuration input.
+Kafka CLI files are deliberately fragments, not runnable client configurations. Redis maintenance
+reads the protected source credentials directly; no separate Redis CLI credential copies are needed.
 Passwords/private keys are never expanded into command arguments or printed. Config-tree import,
 live CLI wrappers, exporter configuration, health checks and server enforcement are coordinated
 with their owning later increments. Existing OIDC imports and ordinary startup are preserved.
@@ -982,7 +982,9 @@ SSL bundles or CA trust settings are generated. `init` removes the two known obs
 Pricing SSL properties from `ide/pricing/` and `staged-tls/pricing/`, removing empty staging
 directories while preserving unrelated files. Recipient delivery also retires known old generated
 Pricing TLS files. Existing OIDC files, source credentials, Kafka certificates and sibling
-repositories are preserved. Redis CLI JSON contains only username/password, without CA references.
+repositories are preserved. `init` also removes the obsolete `cli/pricing-cache.json`,
+`cli/redis-monitor.json` and `cli/redis-admin.json` copies; the maintenance wrapper reads source
+credentials directly. Runtime recipient copies remain necessary for container ownership/mounts.
 
 ### Explicit provisioning lifecycle
 

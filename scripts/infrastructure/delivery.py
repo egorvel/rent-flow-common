@@ -44,22 +44,26 @@ def host_files(state):
         for filename, value in application_files(state, application, ca_path).items():
             files["ide/" + application + "/" + filename] = value
     for identity, dependency in IDENTITIES.items():
-        if identity in ("kafka-broker", "kafka-controller"):
+        if dependency != "kafka" or identity in ("kafka-broker", "kafka-controller"):
             continue
-        if dependency == "redis":
-            # Retain the Phase 0 CLI inventory; maintenance reads protected source credentials
-            # directly and never expands a password into command arguments.
-            content = json.dumps({"username": identity, "password": state.credential(identity)}, indent=2) + "\n"
-            files["cli/" + identity + ".json"] = content
-        else:
-            properties = kafka_properties(state, identity, ca_path)
-            content = "# Phase 0 fragment; security.protocol and sasl.mechanism are intentionally unset.\n"
-            content += "".join(key + "=" + value for key, value in properties.items())
-            files["cli/" + identity + ".properties.fragment"] = content
+        properties = kafka_properties(state, identity, ca_path)
+        content = "# Phase 0 fragment; security.protocol and sasl.mechanism are intentionally unset.\n"
+        content += "".join(key + "=" + value for key, value in properties.items())
+        files["cli/" + identity + ".properties.fragment"] = content
     return files
 
 
 def prepare_host_files(state):
+    # Redis maintenance uses the source credentials; its old JSON copies have no reader.
+    cli = state.path / "cli"
+    if cli.exists() or cli.is_symlink():
+        private_dir(cli)
+        for identity, dependency in IDENTITIES.items():
+            if dependency == "redis":
+                old = cli / (identity + ".json")
+                if old.exists() or old.is_symlink():
+                    private_file(old)
+                    old.unlink()
     # Retire only generated Redis TLS properties from earlier setup versions.
     staged = state.path / "staged-tls"
     if staged.exists() or staged.is_symlink():
