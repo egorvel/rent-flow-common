@@ -5,19 +5,23 @@ enforcement are implemented; Pricing-owned validation, standalone configuration 
 remain outstanding. Increments 3–4 remain proposed. Implementation uses separate Common-, Pricing-,
 Inventory- and Reservation-scoped requests; completing an increment does not authorize later increments.
 
-Implement service identities, permissions and encrypted connections during local development,
+Implement service identities and permissions for Redis/Kafka, and encrypted Kafka connections during local development,
 then carry the same security model into production with different credentials, certificates
 and deployment networking. Preserve IDE runs, existing data and the normal startup workflow.
 This is a focused subset of [Phase 7 in the security plan](../SECURITY_PLAN.md#phase-7--infrastructure-hardening-before-production-exposure).
 Production ingress, Keycloak operations, PostgreSQL hardening and deployment availability remain
 separate workstreams.
 
+**Transport decision:** Redis uses authenticated plaintext TCP with the existing network restrictions
+and ACLs. Redis TLS, certificates and client trust configuration are excluded from this plan.
+Kafka TLS remains in scope.
+
 ## Project responsibilities and order
 
 | Project | Responsibility |
 | --- | --- |
 | [Common](.) | Networks, Redis/Kafka servers, credentials/certificates, user and ACL provisioning, local tools, exporters, combined verification |
-| [Pricing](../rent-flow-pricing/) | Redis authentication/TLS configuration, cache permission requirements, IDE/standalone setup and service tests |
+| [Pricing](../rent-flow-pricing/) | Redis authentication configuration, cache permission requirements, IDE/standalone setup and service tests |
 | [Inventory](../rent-flow-inventory/) | Kafka consumer and DLT producer configuration, group/producer permissions, IDE/standalone setup and service tests |
 | [Reservation](../rent-flow-reservation/) | Kafka outbox producer configuration, producer permissions, IDE/standalone setup and service tests |
 
@@ -27,7 +31,7 @@ separate workstreams.
 | 1. Network restrictions | Common | Required connections work; unrelated containers cannot reach Redis/Kafka |
 | 2. Redis users and ACLs | Common preparation + requested early enforcement → Pricing follow-up | Cache works with restricted credentials; unauthorized operations fail |
 | 3. Kafka identities, ACLs and TLS | Common preparation → Inventory → Reservation → Common enforcement | Real secured publication, consumption, DLT and recovery work |
-| 4. Redis TLS and lifecycle verification | Common preparation → Pricing → Common enforcement and integrated checks | Encrypted Redis access, rotation/recovery and complete stack acceptance |
+| 4. Lifecycle and integrated verification | Common tooling → affected services → integrated checks | Credential rotation/recovery, Kafka certificate renewal and complete stack acceptance |
 
 Common preparation creates configuration, tooling and isolated fixtures. Enable a dependency's
 new security requirements in the normal stack only after its callers and operational tools are
@@ -50,8 +54,8 @@ dependency-specific increments.
 | --- | --- |
 | Command interface | Extend `scripts/local-dev.sh` with explicit setup operations backed by Common-owned infrastructure modules; retain dependency-specific operations where needed. |
 | Private state | Use ignored `.secrets/infrastructure/`, separate from Keycloak's `.secrets/security/`, with an explicit state-directory override for isolated tests and alternate local installations. |
-| Development CA | Use one development CA per local infrastructure state, with separate Redis and Kafka server certificates and private keys. |
-| Certificate names | Cover the actual connection names: Kafka's `rentflow-kafka` and `localhost`, and Redis's `rentflow-redis` and `localhost`; include an IP SAN for `127.0.0.1` when IP-based connections are supported. |
+| Development CA | Use one development CA per local infrastructure state for Kafka server certificates and private keys. Redis uses no certificates. |
+| Certificate names | Cover Kafka's `rentflow-kafka` and `localhost`; include an IP SAN for `127.0.0.1` when IP-based connections are supported. |
 | IDE delivery | Generate per-application files or links compatible with each service's `.secrets/ide/` config-tree import; preserve existing OIDC delivery. |
 
 - Separate initialization, explicit policy application, recipient delivery and rotation operations.
@@ -70,11 +74,10 @@ dependency-specific increments.
   identities `reservation-events`, `inventory-events`, `kafka-monitor`, `kafka-provisioner`.
   Broker/controller identity material remains separate from Kafka application identities;
   exact permissions and control-plane authentication are finalized in their later increments.
-- Prepare a local development CA and server certificate generation. Include the actual host
+- Prepare a local development CA and Kafka server certificate generation. Include the actual host
   and container connection names in certificate SANs and prepare client trust configuration.
   Keep hostname verification enabled and use application/tool-specific trust configuration
-  without modifying global workstation or JVM trust stores. Redis certificate issuance and TLS
-  activation remain scheduled for increment 4. Production uses separately managed certificate
+  without modifying global workstation or JVM trust stores. Production uses separately managed certificate
   material and must not reuse the development CA or credentials.
 - Deliver credentials and trust configuration through private files/config-tree properties and
   read-only container mounts. Reuse the existing UID-aware recipient delivery approach: private
@@ -85,8 +88,8 @@ dependency-specific increments.
 - Provide application-specific IDE files and CLI configuration so developers do not have to
   copy credentials into run configurations or type passwords on each startup. CLI wrappers read
   private configuration files; command arguments may contain file paths, never credential values.
-  Each application/exporter receives only its own identity and required trust material; servers
-  receive their own certificate/key. Public CA certificates may be shared with clients; the CA
+  Each application/exporter receives only its own identity and, for Kafka, required trust material;
+  Kafka receives its own certificate/key. Public CA certificates may be shared with Kafka clients; the CA
   private key stays with provisioning tooling. Service-side configuration support is delivered
   through the later service-scoped requests.
 
@@ -178,8 +181,8 @@ inspection and storage-ID snapshots are excluded by the agreed verification scop
 matrix states the intended policy rather than claiming automated denial coverage.
 Use disposable projects/resources and verify cleanup; do not experiment on the developer's stack.
 Require **`Combined container smoke verification passed`** whenever `compose.yaml` changes.
-Do not claim network separation prevents access by the Docker host/admin. Authentication, ACL and
-TLS activation remain in their later increments.
+Do not claim network separation prevents access by the Docker host/admin. Redis authentication/ACLs
+and Kafka authentication/ACLs/TLS belong to their dependency increments.
 
 References: [Compose networks](https://docs.docker.com/reference/compose-file/networks/),
 [Kubernetes NetworkPolicies](https://kubernetes.io/docs/concepts/services-networking/network-policies/).
@@ -225,9 +228,10 @@ the full increment is not complete. See the
   Render its supported private password-file configuration. Use `redis-monitor` for health
   checks and keep `redis-admin` outside application/exporter containers. Maintenance and smoke
   inspection needing broader commands must use the admin identity rather than widen runtime ACLs.
-- Separate Pricing's authentication delivery from the existing staged TLS properties. Prepare
-  provisioning-state tracking and the guard against local-only rotation of active Redis identities
-  before enforcement, preserving existing credentials and unrelated infrastructure state.
+- Deliver only Pricing's authentication properties; generate no Redis TLS or trust configuration.
+  Initialization removes known obsolete generated Pricing TLS properties from earlier setup versions.
+  Prepare provisioning-state tracking and the guard against local-only rotation of active Redis
+  identities before enforcement, preserving existing credentials and unrelated infrastructure state.
 - Prepare an isolated authenticated Redis fixture before changing the normal server default.
   Implemented in `scripts/infrastructure/test_redis.py`, using real Redis/exporter containers.
 
@@ -264,7 +268,7 @@ the full increment is not complete. See the
 the explicit runtime, monitor and maintenance allowlists, validated with the current Pricing image
 and pinned exporter. `policy plan|apply [redis]`, `redis prepare|status|verify` and
 `redis <identity> <command> [arguments]` use protected source files; passwords never appear in
-command arguments. Active Pricing delivery contains only `spring.data.redis.username/password`;
+command arguments. Active Pricing delivery contains only `spring.data.redis.username/password`.
 Policy application recreates Redis and already-running affected callers;
 ordinary startup never applies pending changes.
 
@@ -348,36 +352,30 @@ References: [Kafka SASL/SCRAM](https://kafka.apache.org/43/security/authenticati
 [Kafka TLS](https://kafka.apache.org/43/security/encryption-and-authentication-using-ssl/),
 [Kafka listeners](https://kafka.apache.org/43/security/listener-configuration/).
 
-## 4. Complete Redis TLS and verify the operational workflow
+## 4. Verify credential lifecycle and the operational workflow
 
-**Order: Common TLS preparation → Pricing → Common enforcement and integrated verification.**
+**Order: Common tooling → affected service repositories → Common integrated verification.**
 
-- **Common:** issue Redis's server certificate through the local CA tooling, covering its host
-  and container connection names. Prepare exporter/CLI/health-check trust configuration.
-- **Pricing:** enable TLS and CA/hostname verification for both cache access paths. Add service
-  tests for valid trust, untrusted certificates and hostname mismatch. Preserve visible cache
-  degradation and PostgreSQL fallback when a connection cannot be established.
-- **Common:** switch Redis and all its clients to TLS together, then disable its plaintext
-  listener. Use the existing Redis users for authentication; client certificates are not required
-  for application identity in this increment. Verify the Redis TLS client-authentication setting
-  explicitly rather than relying on its default.
 - **Common, then affected service repositories:** finish explicit per-identity credential and
-  certificate rotation/reload procedures, including necessary connection-pool or process restarts.
+  reload procedures for Redis and Kafka, including necessary connection-pool or process restarts.
   Verify old credentials are rejected on new connections and other identities still work. Document
   how existing authenticated connections are handled; file replacement does not imply hot reload.
+- **Common and Kafka clients:** complete Kafka certificate renewal/reload and trust/hostname
+  verification, preserving the CA unless an explicit CA migration is requested. Redis remains on
+  authenticated plaintext TCP; no Redis certificate generation, trust delivery or TLS tests are needed.
+- **Pricing:** verify cache reconnection after credential changes and Redis recreation for both
+  single-item and batch operations, retaining visible degradation and PostgreSQL fallback.
 - Rehearse first-time setup, ordinary stop/start, IDE runs, command-line inspection, interrupted
   provisioning recovery and retained-volume recreation. No daily password copying, repeated
   certificate generation, global trust-store modification or data reset should be needed.
 - Keep local and production secrets/CAs separate. Production can reuse the permission contracts
   and tests while supplying credentials/certificates through its own deployment secret manager.
 
-Reference: [Redis TLS](https://redis.io/docs/latest/operate/oss_and_stack/management/security/encryption/).
-
 ## Verification and delivery rules
 
 - Each modified Java repository runs its required full Maven verification lifecycle and applicable
-  container tests. Include positive and negative authentication/permission/TLS tests with real
-  Redis/Kafka fixtures; configuration-only assertions do not establish interoperability.
+  container tests. Include positive and negative authentication/permission tests with real
+  Redis/Kafka fixtures, plus Kafka TLS tests; configuration-only assertions do not establish interoperability.
 - Whenever Common's `compose.yaml` changes, run `./scripts/container-smoke-test.sh` from Common's
   root and require **`Combined container smoke verification passed`** before declaring completion.
 - Keep the existing HTTP/OIDC, cache, cancellation/expiry, persistence and observability checks.

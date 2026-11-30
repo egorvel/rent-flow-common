@@ -80,7 +80,7 @@ For Pricing and Reservation, set `INVENTORY_BASE_URL=http://localhost:8080` and 
 
 For Pricing, also copy or symlink `spring.data.redis.username` and `spring.data.redis.password`
 from Common's `.secrets/infrastructure/ide/pricing/`. Keep credential files private.
-Do not import `staged-tls/` or the staged Kafka properties.
+Do not import the staged Kafka properties.
 
 ## Manage infrastructure
 
@@ -105,7 +105,7 @@ After a Keycloak policy update:
 
 Recreate Pricing and Reservation after refreshing their mounted credentials.
 
-Redis requires authentication. Inspect or apply its policy with:
+Redis requires authentication and uses plaintext TCP. Inspect or apply its policy with:
 
 ```bash
 ./scripts/local-dev.sh policy plan redis

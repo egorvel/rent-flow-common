@@ -20,7 +20,7 @@ def verify(state):
     certificates.validate_ca()
     certificates.current("kafka")
     expected = host_files(state)
-    for directory_name in ["cli", "staged-tls/pricing", *("ide/" + name for name in APPLICATIONS)]:
+    for directory_name in ["cli", *("ide/" + name for name in APPLICATIONS)]:
         directory = state.path / directory_name
         private_dir(directory)
         require({p.name for p in directory.iterdir()} ==
@@ -32,7 +32,7 @@ def verify(state):
     private_file(state.path / "redis/users.acl")
     require((state.path / "redis/users.acl").read_text() == redis.acl(state), "Rendered Redis policy differs; run init")
     certificates.check_expiry()
-    print("Private infrastructure state verified; Kafka and TLS activation remain deferred.")
+    print("Private infrastructure state verified; Kafka authentication and TLS activation remain deferred.")
 
 
 def main(args):

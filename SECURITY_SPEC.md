@@ -763,8 +763,8 @@ host-side CLI/provisioning files. Exact dependency permissions remain in later i
 The CA and server keys use EC P-256 with SHA-256 signatures. The CA lasts 3650 days and has
 critical CA/key-signing constraints. Kafka server certificates last 90 days, have server-auth
 usage, and cover DNS SANs `rentflow-kafka`, `localhost` and IP SAN `127.0.0.1`. Issuance uses
-independent random serials. Redis names/generation support are prepared, but its certificate
-issuance command is deliberately unavailable until increment 4.
+independent random serials. Certificate generation and trust delivery apply only to Kafka;
+Redis TLS is excluded from the agreed infrastructure scope.
 
 `init` prepares the CA and first Kafka certificate. Repeated initialization/issuance validates
 and preserves both. Verification warns within 30 days of expiry; expired/invalid material fails
@@ -794,7 +794,8 @@ already present. Source secrets stay host-owned. A network-disabled helper mount
 selected recipient copy at a time to set ownership and mode `0400`. Applications use UID/GID
 `10001:10001`; Kafka/exporter users are resolved from the pinned images before delivery.
 The checked images resolve to Kafka `1000:1000`, Redis exporter `59000:59000` and Kafka exporter
-`65534:65534`. Redis's server user is `999:1000`; Redis server-key delivery remains for Phase 4.
+`65534:65534`. Redis's server user is `999:1000`; it receives ACL/health-check material in
+increment 2, without a server certificate or private key.
 
 Each `delivery.json` records individual file bind mounts with `read_only: true`. Mounting a whole
 private state or recipient directory is unnecessary and would fail the intended isolation/UID
@@ -802,7 +803,7 @@ model. The descriptors are passive inventories; tooling never applies them to Co
 verification mounts exactly the selected files, checks content/readability under the recipient
 UID, attempts chmod/writes that must fail, and proves an unrelated UID cannot read application copies.
 
-Pricing's staged config-tree files contain its Redis username/password and a PEM SSL bundle.
+Pricing's config-tree files contain only its Redis username/password.
 Inventory/Reservation files contain their own SCRAM login-module configuration and PEM CA trust,
 including hostname verification (`https`). The login module supports the two proposed SCRAM
 mechanisms; neither a mechanism nor `security.protocol` is selected here. Service-scoped phases
@@ -932,9 +933,9 @@ The 2026-11-27 run also included the dedicated network and storage-ID checks tha
 removed on 2026-11-30. Its success is historical evidence, not a claim that those checks remain
 in the current suite.
 
-This completes Common infrastructure increment 1. Redis ACLs, Kafka identities/ACLs/TLS and Redis
-TLS remain separate increments. No Java source, sibling repository or private developer state
-was changed by this implementation.
+This completes Common infrastructure increment 1. Redis ACLs, Kafka identities/ACLs/TLS and
+credential lifecycle remain separate work. Redis TLS is excluded from the current plan.
+No Java source, sibling repository or private developer state was changed by this implementation.
 
 ## 20. Infrastructure Phase 2 Common preparation and early Redis enforcement — 2026-11-30
 
@@ -942,7 +943,8 @@ At the user's explicit request, Common enables Redis authentication immediately,
 separate Pricing repository handoff. The normal Compose server disables `default` and loads
 `security/redis/policy.json` rendered into a private ACL file. This supersedes the earlier
 preparation-only sequencing for Common Redis enforcement, without completing Pricing's owned work.
-Kafka security and Redis TLS remain outside this increment.
+Kafka security remains a separate increment. Redis uses authenticated plaintext TCP; TLS is
+excluded from the agreed Redis scope, while authentication, ACLs and network restrictions remain.
 
 ### Policy and delivery
 
@@ -975,10 +977,12 @@ No password is placed in arguments, environment variables, URLs or diagnostics. 
 Redis error codes are reported. This helper is for Common administration/tests; Pricing retains
 its existing Spring/Lettuce connection factory and cache implementation.
 
-Pricing's active IDE/recipient trees contain only authentication properties. The two previously
-staged Pricing SSL bundle properties move to `staged-tls/pricing/`; known old generated TLS files
-are retired from its active trees. Existing OIDC files and sibling repositories are untouched.
-The transport remains plaintext on the current local port/network until TLS work is requested.
+Pricing's IDE/recipient trees contain only authentication properties. No Redis certificates,
+SSL bundles or CA trust settings are generated. `init` removes the two known obsolete generated
+Pricing SSL properties from `ide/pricing/` and `staged-tls/pricing/`, removing empty staging
+directories while preserving unrelated files. Recipient delivery also retires known old generated
+Pricing TLS files. Existing OIDC files, source credentials, Kafka certificates and sibling
+repositories are preserved. Redis CLI JSON contains only username/password, without CA references.
 
 ### Explicit provisioning lifecycle
 
@@ -1014,14 +1018,15 @@ rendered secret source, so `.env` and exported `INFRASTRUCTURE_STATE_DIR` select
 
 Atomic replacement of a host file does not update an existing file bind mount. Policy updates
 therefore use explicit container recreation. Redis cache contents remain disposable and warm from
-PostgreSQL. Coordinated credential rotation and connection/certificate reload remain later work.
+PostgreSQL. Coordinated Redis/Kafka credential rotation and connection reload, plus Kafka
+certificate renewal/reload, remain later work.
 
 ### Pricing handoff
 
 Common's existing Pricing image already imports `/run/secrets/`, so the two new mounts supply
 credentials without a Java change. IDE runs must add the two authentication property files from
-Common's `ide/pricing/` to Pricing's private `.secrets/ide/`, preserving its OAuth property. Do not
-import the staged TLS directory.
+Common's `ide/pricing/` to Pricing's private `.secrets/ide/`, preserving its OAuth property.
+No Redis TLS configuration or trust files are needed.
 
 The separate Pricing request must:
 
@@ -1074,4 +1079,12 @@ was explicitly applied to the developer's local Common Redis. Its previously abs
 state was initialized once, then `policy apply redis` recreated only Redis because no affected
 callers were running. Anonymous `PING` was rejected and the authenticated monitor `PING` passed;
 the offline plan reported no pending application. No business-data volume was reset and no sibling
-repository was modified. Pricing follow-up, Kafka security and Redis TLS remain outstanding.
+repository was modified. Pricing follow-up, Kafka security and credential lifecycle verification
+remain outstanding. Redis TLS has been removed from the plan.
+
+After the Redis TLS scope change, `INFRASTRUCTURE_CONTAINER_TESTS=1 python3 -m unittest discover
+-s scripts/infrastructure -p 'test_*.py' -v` passed all 22 tests. This includes obsolete TLS-file
+cleanup and preservation of unrelated files/source credentials, authentication-only Redis delivery,
+real Redis/exporter ACL acceptance, and the existing Kafka certificate/trust and container delivery
+checks. The earlier combined/Pricing smoke results above remain evidence from the original
+Phase 2 implementation; this scope change does not modify Compose or the runtime ACL policy.

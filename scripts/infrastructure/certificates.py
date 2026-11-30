@@ -10,7 +10,7 @@ from state import SetupError, private_dir, private_file, require, run, write
 
 CA_DAYS = 3650
 SERVER_DAYS = 90
-NAMES = {"kafka": ("rentflow-kafka", "localhost"), "redis": ("rentflow-redis", "localhost")}
+NAMES = {"kafka": ("rentflow-kafka", "localhost")}
 
 
 def openssl(*args):
@@ -122,7 +122,7 @@ class Certificates:
         return result
 
     def issue(self, server, *, renew=False):
-        require(server == "kafka", "Redis certificate issuance is reserved for increment 4")
+        require(server == "kafka", "Only Kafka server certificates are supported")
         self.validate_ca()
         directory = self.root / server
         private_dir(directory)

@@ -198,11 +198,12 @@ class SetupTests(Fixture, unittest.TestCase):
             self.assertIn(diagnostic, self.command("init", code=code))
             self.assertEqual(before, self.sources())
 
-    def test_no_live_policy_or_redis_issuance(self):
+    def test_no_kafka_policy_or_redis_certificate_support(self):
         before = self.sources()
         self.command("policy", "plan", "redis", code=2)
         self.assertIn("Only Redis policy", self.command("policy", "apply", "kafka", code=1))
-        self.command("certificates", "issue", "redis", code=1)
+        self.assertIn("Only Kafka server certificates", self.command("certificates", "issue", "redis", code=1))
+        self.assertIn("Only Kafka server certificates", self.command("certificates", "renew", "redis", code=1))
         self.assertEqual(before, self.sources())
         self.assertFalse((self.state / "certificates/redis").exists())
 
@@ -298,7 +299,7 @@ class ContainerTests(Fixture, unittest.TestCase):
         self.assertTrue(all(mount["read_only"] for inventory in inventories for mount in inventory["mounts"]))
         self.assertTrue(all("/ca/key.pem" not in mount["source"] for inventory in inventories for mount in inventory["mounts"]))
         self.assertEqual(next(i for i in inventories if i["recipient"] == "kafka")["uid"], 1000)
-        # Check Redis's actual service user before future server-key delivery is introduced.
+        # Check the Redis service user that reads its ACL and health-check credential.
         result = subprocess.run(["docker", "run", "--rm", "--network", "none", "--read-only", "--entrypoint", "sh",
             "redis:8.10.2-alpine", "-ec", "id -u redis; id -g redis"], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0)

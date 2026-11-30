@@ -12,7 +12,7 @@ import urllib.request
 
 from redis import reserve
 from redis_client import RedisClient, RedisError
-from state import ROOT, State
+from state import ROOT, State, write
 from test_setup import Fixture
 
 
@@ -37,13 +37,35 @@ class RedisStateTests(Fixture, unittest.TestCase):
         self.command("init")
         self.command("rotate-credential", "kafka-monitor", "--local-only")
 
-    def test_pricing_auth_tree_excludes_staged_tls(self):
+    def test_redis_files_contain_only_authentication_configuration(self):
         self.assertEqual({p.name for p in (self.state / "ide/pricing").iterdir()},
                          {"spring.data.redis.username", "spring.data.redis.password"})
-        self.assertEqual(len(list((self.state / "staged-tls/pricing").iterdir())), 2)
+        self.assertFalse((self.state / "staged-tls").exists())
+        for identity in ("pricing-cache", "redis-monitor", "redis-admin"):
+            self.assertEqual(set(json.loads((self.state / "cli" / (identity + ".json")).read_text())),
+                             {"username", "password"})
         text = (self.state / "redis/users.acl").read_text()
         self.assertTrue(all(p.read_text().strip() not in text for p in (self.state / "credentials").glob("*.password")),
                         "ACL file contains a plaintext credential")
+
+    def test_init_retires_generated_tls_files_and_preserves_unrelated_state(self):
+        names = ("spring.ssl.bundle.pem.infrastructure.truststore.certificate", "spring.data.redis.ssl.bundle")
+        for relative in ("ide/pricing", "staged-tls/pricing"):
+            for name in names:
+                write(self.state / relative / name, "obsolete generated TLS property\n")
+        note = self.state / "staged-tls/pricing/operator-note"
+        write(note, "preserve this file\n")
+        before = self.sources()
+        for _ in range(2):
+            self.command("init")
+            self.command("verify")
+            self.assertEqual(before, self.sources())
+            self.assertEqual(note.read_text(), "preserve this file\n")
+            for relative in ("ide/pricing", "staged-tls/pricing"):
+                self.assertTrue(all(not (self.state / relative / name).exists() for name in names))
+        note.unlink()
+        self.command("init")
+        self.assertFalse((self.state / "staged-tls").exists())
 
 
 @unittest.skipUnless(os.environ.get("INFRASTRUCTURE_CONTAINER_TESTS") == "1", "Enable real Redis acceptance")

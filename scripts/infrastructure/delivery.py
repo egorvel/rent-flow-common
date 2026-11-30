@@ -43,16 +43,13 @@ def host_files(state):
     for application in APPLICATIONS:
         for filename, value in application_files(state, application, ca_path).items():
             files["ide/" + application + "/" + filename] = value
-    files["staged-tls/pricing/spring.ssl.bundle.pem.infrastructure.truststore.certificate"] = "file:" + str(ca_path) + "\n"
-    files["staged-tls/pricing/spring.data.redis.ssl.bundle"] = "infrastructure\n"
     for identity, dependency in IDENTITIES.items():
         if identity in ("kafka-broker", "kafka-controller"):
             continue
         if dependency == "redis":
             # Retain the Phase 0 CLI inventory; maintenance reads protected source credentials
             # directly and never expands a password into command arguments.
-            content = json.dumps({"username": identity, "password": state.credential(identity),
-                                  "ca_certificate": str(ca_path)}, indent=2) + "\n"
+            content = json.dumps({"username": identity, "password": state.credential(identity)}, indent=2) + "\n"
             files["cli/" + identity + ".json"] = content
         else:
             properties = kafka_properties(state, identity, ca_path)
@@ -63,12 +60,24 @@ def host_files(state):
 
 
 def prepare_host_files(state):
-    # Move only our known Phase 0 TLS properties out of the active authentication tree.
-    for name in ("spring.ssl.bundle.pem.infrastructure.truststore.certificate", "spring.data.redis.ssl.bundle"):
-        old = state.path / "ide/pricing" / name
-        if old.exists() or old.is_symlink():
-            private_file(old)
-            old.unlink()
+    # Retire only generated Redis TLS properties from earlier setup versions.
+    staged = state.path / "staged-tls"
+    if staged.exists() or staged.is_symlink():
+        private_dir(staged)
+    for relative in ("ide/pricing", "staged-tls/pricing"):
+        directory = state.path / relative
+        if not directory.exists() and not directory.is_symlink():
+            continue
+        private_dir(directory)
+        for name in ("spring.ssl.bundle.pem.infrastructure.truststore.certificate", "spring.data.redis.ssl.bundle"):
+            old = directory / name
+            if old.exists() or old.is_symlink():
+                private_file(old)
+                old.unlink()
+        if relative == "staged-tls/pricing" and not any(directory.iterdir()):
+            directory.rmdir()
+    if staged.exists() and not any(staged.iterdir()):
+        staged.rmdir()
     for filename, content in host_files(state).items():
         write(state.path / filename, content)
 

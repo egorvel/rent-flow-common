@@ -129,4 +129,4 @@ def apply(state):
     document = reserve(state)
     document["applied_policy"] = hashlib.sha256(acl(state).encode()).hexdigest()
     write(state.path / "redis/provisioned.json", json.dumps(document, indent=2) + "\n")
-    print("Redis policy applied; default unauthenticated access is disabled. Kafka and TLS are unchanged.")
+    print("Redis policy applied; default unauthenticated access is disabled. Kafka security is unchanged.")
