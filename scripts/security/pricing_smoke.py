@@ -77,8 +77,9 @@ def main():
                              capture_output=True, text=True, check=True)
     mounts = json.loads(inspect.stdout)[0]["Mounts"]
     credential_mounts = [m for m in mounts if m["Destination"].startswith("/run/secrets/")]
-    require(len(credential_mounts) == 1 and credential_mounts[0]["Destination"] == SECRET_TARGET
-            and not credential_mounts[0]["RW"], "Pricing receives exactly its own read-only recipient secret")
+    expected = {SECRET_TARGET, "/run/secrets/spring.data.redis.username", "/run/secrets/spring.data.redis.password"}
+    require({mount["Destination"] for mount in credential_mounts} == expected and
+            all(not mount["RW"] for mount in credential_mounts), "Pricing receives only its own read-only credentials")
 
     def data_state():
         # No credentials in argv/output: psql uses its existing container-local admin identity.
@@ -87,11 +88,12 @@ def main():
             "--dbname", local.config["services"]["rentflow-postgres"]["environment"]["POSTGRES_DB"],
             "--tuples-only", "--no-align", "--command",
             "SELECT COALESCE(json_agg(row_to_json(p) ORDER BY p.serial_number)::text, '[]') FROM pricing.pricing_entries p", capture=True)
-        # Read raw cache values with a tiny in-container Lua script; never read recipient secrets.
-        cache = compose("exec", "--no-TTY", "rentflow-redis", "redis-cli", "--raw", "EVAL",
+        # Inspect cache values using the private-file admin CLI; never read recipient secrets.
+        cache = subprocess.run([str(ROOT / "scripts/local-dev.sh"), "redis", "redis-admin", "EVAL",
             "local out={} for _,k in ipairs(redis.call('KEYS','rentflow:pricing:v1:*')) do "
             "table.insert(out,{k,redis.call('GET',k)}) end table.sort(out,function(a,b) return a[1]<b[1] end) "
-            "return cjson.encode(out)", "0", capture=True)
+            "return cjson.encode(out)", "0"], cwd=ROOT, env=local.env, capture_output=True, text=True)
+        require(cache.returncode == 0, "Authenticated smoke cache inspection failed")
         return {"rows": json.loads(rows.stdout), "cache": json.loads(cache.stdout)}
 
     class Control(BaseHTTPRequestHandler):

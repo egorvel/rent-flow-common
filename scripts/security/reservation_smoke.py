@@ -50,8 +50,13 @@ def main():
         container = local.compose("ps", "--quiet", service, capture=True).stdout.strip()
         inspected = json.loads(subprocess.check_output(["docker", "inspect", container], text=True))[0]
         mounted = [m for m in inspected["Mounts"] if m["Destination"].startswith("/run/secrets/")]
-        require(len(mounted) == 1 and not mounted[0]["RW"] and
-                mounted[0]["Source"].endswith(service + "-recipient-secret"), "Only the caller's own read-only secret is mounted")
+        expected = {"/run/secrets/spring.security.oauth2.client.registration.inventory.client-secret"}
+        if service == "pricing":
+            expected |= {"/run/secrets/spring.data.redis.username", "/run/secrets/spring.data.redis.password"}
+        require({mount["Destination"] for mount in mounted} == expected and all(not mount["RW"] for mount in mounted),
+                "Only the caller's own read-only credentials are mounted")
+        oauth = next(mount for mount in mounted if mount["Destination"].endswith("inventory.client-secret"))
+        require(oauth["Source"].endswith(service + "-recipient-secret"), "OAuth recipient belongs to this caller")
 
     def state():
         environment = local.config["services"]["rentflow-postgres"]["environment"]

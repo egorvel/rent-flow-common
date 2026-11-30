@@ -1,0 +1,14 @@
+{
+  "pricing-cache": {
+    "keys": ["rentflow:pricing:*"],
+    "commands": ["ping", "hello", "quit", "select", "client|setname", "client|setinfo", "info", "get", "mget", "set", "del"]
+  },
+  "redis-monitor": {
+    "keys": [],
+    "commands": ["ping", "client|setname", "info", "config|get", "latency|latest", "latency|histogram", "slowlog|len", "slowlog|get", "command|info"]
+  },
+  "redis-admin": {
+    "keys": ["*"],
+    "commands": ["ping", "info", "acl|whoami", "acl|users", "acl|getuser", "acl|log", "acl|dryrun", "config|get", "get", "mget", "set", "del", "exists", "ttl", "pttl", "keys", "scan", "eval"]
+  }
+}

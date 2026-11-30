@@ -24,13 +24,18 @@ export KEYCLOAK_HTTP_PORT="${KEYCLOAK_SMOKE_PORT:-18180}"
 export KEYCLOAK_PKCE_PORT="${KEYCLOAK_SMOKE_PKCE_PORT:-18765}"
 export SECURITY_STATE_DIR
 SECURITY_STATE_DIR="$(mktemp -d /tmp/rentflow-security-smoke.XXXXXXXX)"
+export INFRASTRUCTURE_STATE_DIR
+INFRASTRUCTURE_STATE_DIR="$(mktemp -d /tmp/rentflow-security-infrastructure.XXXXXXXX)"
 cleanup() {
     docker compose down --volumes --remove-orphans >/dev/null 2>&1 || true
     python3 -c 'import shutil,sys; shutil.rmtree(sys.argv[1])' "$SECURITY_STATE_DIR"
+    python3 -c 'import shutil,sys; shutil.rmtree(sys.argv[1])' "$INFRASTRUCTURE_STATE_DIR"
 }
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+./scripts/local-dev.sh init
+./scripts/local-dev.sh redis prepare
 python3 scripts/security/smoke.py
 if [[ "${1:-}" == --inventory ]]; then
     python3 scripts/security/inventory_smoke.py

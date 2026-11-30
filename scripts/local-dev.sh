@@ -29,8 +29,12 @@ Commands:
                  Deliver read-only recipient files; optional name selects one recipient.
   certificates issue|renew kafka
                  Issue or explicitly renew Kafka's development server certificate.
-  policy plan|apply
-                 Report deferred enforcement; apply is unavailable until later phases.
+  redis prepare  Prepare Redis ACL, health, exporter and Pricing credential mounts.
+  redis verify   Verify authentication and loaded Redis ACLs.
+  redis <identity> <command> [arguments]
+                 Run a Redis command with a private-file credential.
+  policy plan|apply [redis]
+                 Report/apply Redis policy; apply recreates Redis and running callers.
   rotate-credential <identity> --local-only
                  Explicitly rotate an unprovisioned Phase 0 source credential.
   verify [--containers]
@@ -55,7 +59,7 @@ if (($# > 0)); then
 fi
 
 case "$COMMAND" in
-    init | recipients | certificates | policy | rotate-credential | verify)
+    init | recipients | certificates | policy | rotate-credential | verify | redis)
         command -v python3 >/dev/null 2>&1 || fail "python3 is required for infrastructure setup"
         exec python3 "${SCRIPT_DIR}/infrastructure/manage.py" "$COMMAND" "$@"
         ;;
@@ -81,6 +85,7 @@ docker compose version >/dev/null 2>&1 || fail "Docker Compose is required"
 case "$COMMAND" in
     start)
         command -v python3 >/dev/null 2>&1 || fail "python3 is required for Keycloak management"
+        python3 "${SCRIPT_DIR}/infrastructure/manage.py" redis status
         # Preserve Keycloak's explicit bootstrap and policy-drift checks. Check identity
         # first so incomplete setup does not start the other infrastructure services.
         "${SCRIPT_DIR}/local-keycloak.sh" start

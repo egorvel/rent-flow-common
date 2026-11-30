@@ -1,6 +1,7 @@
-"""Staged recipient files. Nothing here updates the normal Compose stack or service repos."""
+"""Private recipient copies; server application/recreation is explicit and service repos are untouched."""
 
 import json
+import hashlib
 from pathlib import Path
 import subprocess
 
@@ -10,6 +11,7 @@ from state import IDENTITIES, private_dir, private_file, require, run, write
 APPLICATIONS = {"pricing": "pricing-cache", "inventory": "inventory-events", "reservation": "reservation-events"}
 RECIPIENTS = {
     **{name: "application" for name in APPLICATIONS},
+    "redis": "rentflow-redis",
     "redis-monitor": "rentflow-redis-exporter", "kafka-monitor": "rentflow-kafka-exporter",
     "kafka": "rentflow-kafka",
 }
@@ -30,9 +32,7 @@ def application_files(state, application, ca_path):
     identity = APPLICATIONS[application]
     if application == "pricing":
         return {"spring.data.redis.username": identity + "\n",
-                "spring.data.redis.password": state.credential(identity) + "\n",
-                "spring.ssl.bundle.pem.infrastructure.truststore.certificate": "file:" + str(ca_path) + "\n",
-                "spring.data.redis.ssl.bundle": "infrastructure\n"}
+                "spring.data.redis.password": state.credential(identity) + "\n"}
     return {"spring.kafka.properties." + key: value
             for key, value in kafka_properties(state, identity, ca_path).items()}
 
@@ -43,12 +43,14 @@ def host_files(state):
     for application in APPLICATIONS:
         for filename, value in application_files(state, application, ca_path).items():
             files["ide/" + application + "/" + filename] = value
+    files["staged-tls/pricing/spring.ssl.bundle.pem.infrastructure.truststore.certificate"] = "file:" + str(ca_path) + "\n"
+    files["staged-tls/pricing/spring.data.redis.ssl.bundle"] = "infrastructure\n"
     for identity, dependency in IDENTITIES.items():
         if identity in ("kafka-broker", "kafka-controller"):
             continue
         if dependency == "redis":
-            # redis-cli has no generic configuration-file input; the future secured wrapper
-            # will read this private JSON directly, never expand its password into arguments.
+            # Retain the Phase 0 CLI inventory; maintenance reads protected source credentials
+            # directly and never expands a password into command arguments.
             content = json.dumps({"username": identity, "password": state.credential(identity),
                                   "ca_certificate": str(ca_path)}, indent=2) + "\n"
             files["cli/" + identity + ".json"] = content
@@ -61,6 +63,12 @@ def host_files(state):
 
 
 def prepare_host_files(state):
+    # Move only our known Phase 0 TLS properties out of the active authentication tree.
+    for name in ("spring.ssl.bundle.pem.infrastructure.truststore.certificate", "spring.data.redis.ssl.bundle"):
+        old = state.path / "ide/pricing" / name
+        if old.exists() or old.is_symlink():
+            private_file(old)
+            old.unlink()
     for filename, content in host_files(state).items():
         write(state.path / filename, content)
 
@@ -68,6 +76,14 @@ def prepare_host_files(state):
 def recipient_files(state, name):
     require(name in RECIPIENTS, "Unknown recipient")
     certificates = Certificates(state)
+    if name == "redis":
+        from redis import acl
+        return {"users.acl": acl(state), "monitor.password": state.credential("redis-monitor") + "\n"}
+    if name == "redis-monitor":
+        return {"passwords.json": json.dumps({"redis://redis-monitor@rentflow-redis:6379":
+                                              state.credential("redis-monitor")}) + "\n"}
+    if name == "pricing":
+        return application_files(state, name, "/run/infrastructure/ca.crt")
     files = {"ca.crt": (certificates.ca / "cert.pem").read_bytes()}
     if name in APPLICATIONS:
         files.update(application_files(state, name, "/run/infrastructure/ca.crt"))
@@ -96,6 +112,12 @@ def runtime_user(state, name):
     if service == "application":
         return 10001, 10001
     service_image = image(state, service)
+    if name == "redis":
+        output = run(["docker", "run", "--rm", "--network", "none", "--read-only", "--entrypoint", "sh",
+                      service_image, "-ec", "id -u redis; id -g redis"], "Redis server user probe")
+        values = output.decode().split()
+        require(len(values) == 2 and all(value.isdigit() for value in values), "Could not resolve Redis runtime user")
+        return tuple(map(int, values))
     configured = run(["docker", "image", "inspect", "--format", "{{json .Config.User}}", service_image],
                      "Runtime image inspection")
     configured = json.loads(configured)
@@ -114,6 +136,10 @@ def runtime_user(state, name):
 def deliver(state, selected=None):
     names = [selected] if selected else list(RECIPIENTS)
     require(all(name in RECIPIENTS for name in names), "Unknown recipient")
+    if set(names) & {"pricing", "redis", "redis-monitor"}:
+        from redis import reserve, render
+        reserve(state)
+        render(state)
     # Resolve every identity before changing recipient files. No dependency is started.
     users = {name: runtime_user(state, name) for name in names}
     for name in names:
@@ -121,6 +147,14 @@ def deliver(state, selected=None):
         files = recipient_files(state, name)
         directory = state.path / "runtime" / name
         private_dir(directory)
+        # Retire the old generated Pricing TLS and generic monitor files, without touching unrelated files.
+        retired = {"pricing": {"ca.crt", "spring.ssl.bundle.pem.infrastructure.truststore.certificate",
+                               "spring.data.redis.ssl.bundle"}, "redis-monitor": {"ca.crt", "username", "password"}}
+        for filename in retired.get(name, set()):
+            old = directory / filename
+            if old.exists() or old.is_symlink():
+                private_file(old, uid=uid, mode=0o400)
+                old.unlink()
         require(set(p.name for p in directory.iterdir()) <= set(files) | {"delivery.json"},
                 "Unexpected recipient file; inspect the private runtime directory")
         mounts = []
@@ -133,14 +167,22 @@ def deliver(state, selected=None):
                  "--entrypoint", "sh", reader_image(state), "-ec",
                  f"chown {uid}:{gid} /recipient; chmod 0400 /recipient"], "Recipient ownership setup")
             private_file(source, uid=uid, mode=0o400)
-            target = "/run/infrastructure/" + filename if filename in (
-                "ca.crt", "server.crt", "server.key", "broker-username", "broker-password",
-                "controller-username", "controller-password", "username", "password") else "/run/secrets/" + filename
+            if name == "redis":
+                target = "/run/secrets/" + ("redis_users_acl" if filename == "users.acl" else "redis_monitor_password")
+            elif name == "redis-monitor":
+                target = "/run/secrets/redis_monitor_password_file"
+            elif filename in ("ca.crt", "server.crt", "server.key", "broker-username", "broker-password",
+                              "controller-username", "controller-password", "username", "password"):
+                target = "/run/infrastructure/" + filename
+            else:
+                target = "/run/secrets/" + filename
             mounts.append({"type": "bind", "source": str(source), "target": target, "read_only": True})
         # Passive inventory; never automatically combined with compose.yaml.
         write(directory / "delivery.json", json.dumps({"recipient": name, "uid": uid, "gid": gid,
               "image": reader_image(state) if name in APPLICATIONS else image(state, RECIPIENTS[name]),
-              "mounts": mounts, "enforcement": False}, indent=2) + "\n")
+              "mounts": mounts, "enforcement": False, "content_sha256": {
+                  filename: hashlib.sha256(value.encode() if isinstance(value, str) else value).hexdigest()
+                  for filename, value in files.items()}}, indent=2) + "\n")
         print("Prepared recipient: " + name)
 
 

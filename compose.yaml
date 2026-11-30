@@ -107,10 +107,14 @@ services:
   rentflow-redis:
     image: redis:8.10.2-alpine
     networks: [cache]
+    command: [redis-server, --aclfile, /run/secrets/redis_users_acl]
+    secrets: [redis_users_acl, redis_monitor_password]
+    volumes:
+      - ./security/redis/healthcheck.sh:/security/redis-healthcheck.sh:ro
     ports:
       - "127.0.0.1:${REDIS_PORT:-6379}:6379"
     healthcheck:
-      test: redis-cli ping
+      test: [CMD, sh, /security/redis-healthcheck.sh]
       interval: 2s
       timeout: 2s
       retries: 10
@@ -206,6 +210,10 @@ services:
     secrets:
       - source: pricing_client_secret
         target: spring.security.oauth2.client.registration.inventory.client-secret
+      - source: pricing_redis_username
+        target: spring.data.redis.username
+      - source: pricing_redis_password
+        target: spring.data.redis.password
     depends_on:
       inventory:
         condition: service_healthy
@@ -335,7 +343,11 @@ services:
     image: oliver006/redis_exporter:v1.93.0
     networks: [default, cache]
     profiles: [observability]
-    command: ["--redis.addr=redis://rentflow-redis:6379"]
+    command:
+      - --redis.addr=redis://rentflow-redis:6379
+      - --redis.user=redis-monitor
+      - --redis.password-file=/run/secrets/redis_monitor_password_file
+    secrets: [redis_monitor_password_file]
 
   rentflow-kafka-exporter:
     image: danielqsj/kafka-exporter:v1.10.0
@@ -367,6 +379,16 @@ networks:
     internal: true
 
 secrets:
+  redis_users_acl:
+    file: ${INFRASTRUCTURE_STATE_DIR:-./.secrets/infrastructure}/runtime/redis/users.acl
+  redis_monitor_password:
+    file: ${INFRASTRUCTURE_STATE_DIR:-./.secrets/infrastructure}/runtime/redis/monitor.password
+  redis_monitor_password_file:
+    file: ${INFRASTRUCTURE_STATE_DIR:-./.secrets/infrastructure}/runtime/redis-monitor/passwords.json
+  pricing_redis_username:
+    file: ${INFRASTRUCTURE_STATE_DIR:-./.secrets/infrastructure}/runtime/pricing/spring.data.redis.username
+  pricing_redis_password:
+    file: ${INFRASTRUCTURE_STATE_DIR:-./.secrets/infrastructure}/runtime/pricing/spring.data.redis.password
   pricing_client_secret:
     file: ${SECURITY_STATE_DIR:-./.secrets/security}/runtime/pricing-recipient-secret
   reservation_client_secret:

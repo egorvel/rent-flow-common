@@ -200,8 +200,8 @@ class SetupTests(Fixture, unittest.TestCase):
 
     def test_no_live_policy_or_redis_issuance(self):
         before = self.sources()
-        self.command("policy", "plan")
-        self.assertIn("unavailable in Phase 0", self.command("policy", "apply", code=1))
+        self.command("policy", "plan", "redis", code=2)
+        self.assertIn("Only Redis policy", self.command("policy", "apply", "kafka", code=1))
         self.command("certificates", "issue", "redis", code=1)
         self.assertEqual(before, self.sources())
         self.assertFalse((self.state / "certificates/redis").exists())
@@ -294,7 +294,7 @@ class ContainerTests(Fixture, unittest.TestCase):
         self.command("verify", "--containers")
         self.assertEqual(before, self.sources())
         inventories = [json.loads(p.read_text()) for p in (self.state / "runtime").glob("*/delivery.json")]
-        self.assertEqual(len(inventories), 6)
+        self.assertEqual(len(inventories), 7)
         self.assertTrue(all(mount["read_only"] for inventory in inventories for mount in inventory["mounts"]))
         self.assertTrue(all("/ca/key.pem" not in mount["source"] for inventory in inventories for mount in inventory["mounts"]))
         self.assertEqual(next(i for i in inventories if i["recipient"] == "kafka")["uid"], 1000)

@@ -47,6 +47,8 @@ export KEYCLOAK_PKCE_PORT="${KEYCLOAK_SMOKE_PKCE_PORT:-18765}"
 export SMOKE_HTTP_PROXY="http://127.0.0.1:$((KEYCLOAK_PKCE_PORT + 2))"
 export SECURITY_STATE_DIR
 SECURITY_STATE_DIR="$(mktemp -d /tmp/rentflow-common-security.XXXXXXXX)"
+export INFRASTRUCTURE_STATE_DIR
+INFRASTRUCTURE_STATE_DIR="$(mktemp -d /tmp/rentflow-common-infrastructure.XXXXXXXX)"
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd -- "${SCRIPT_DIR}/.." && pwd)"
@@ -65,6 +67,7 @@ finish_cleanup() {
     docker rm --force "${PROJECT_NAME}-security-proxy" >/dev/null 2>&1 || true
     cleanup
     python3 -c 'import shutil,sys; shutil.rmtree(sys.argv[1])' "$SECURITY_STATE_DIR"
+    python3 -c 'import shutil,sys; shutil.rmtree(sys.argv[1])' "$INFRASTRUCTURE_STATE_DIR"
 }
 
 diagnose_failure() {
@@ -156,7 +159,7 @@ assert_http_status() {
 assert_redis_ping() {
     local response
 
-    response="$(compose exec --no-TTY rentflow-redis redis-cli --raw PING)"
+    response="$(./scripts/local-dev.sh redis redis-monitor PING)"
     [[ "$response" == "PONG" ]] || fail "Redis did not respond to PING"
 }
 
@@ -164,14 +167,25 @@ assert_pricing_cache_entry() {
     local exists
     local ttl
 
-    exists="$(compose exec --no-TTY rentflow-redis \
-        redis-cli --raw EXISTS "$PRICING_CACHE_KEY")"
+    exists="$(./scripts/local-dev.sh redis redis-admin EXISTS "$PRICING_CACHE_KEY")"
     [[ "$exists" == "1" ]] || fail "Pricing did not populate its Redis cache entry"
 
-    ttl="$(compose exec --no-TTY rentflow-redis \
-        redis-cli --raw TTL "$PRICING_CACHE_KEY")"
+    ttl="$(./scripts/local-dev.sh redis redis-admin TTL "$PRICING_CACHE_KEY")"
     [[ "$ttl" =~ ^[0-9]+$ ]] && ((ttl > 0)) \
         || fail "Pricing cache entry does not have a positive TTL"
+}
+
+assert_pricing_cache_hits() {
+    local before after response
+    before="$(./scripts/local-dev.sh redis redis-admin INFO stats | awk -F: '/^keyspace_hits:/ {gsub(/\r/, "", $2); print $2}')"
+    assert_pricing_cached
+    response="$(auth_curl --fail --silent --show-error --max-time 5 --request POST \
+        --header 'Content-Type: application/json' --data '["SMOKE-001"]' \
+        "${PRICING_BASE_URL}/api/v1/pricing/batch/cached")"
+    [[ "$response" == "[$EXPECTED_PRICING]" ]] || fail "Cached batch pricing did not match the persisted pricing"
+    after="$(./scripts/local-dev.sh redis redis-admin INFO stats | awk -F: '/^keyspace_hits:/ {gsub(/\r/, "", $2); print $2}')"
+    [[ "$before" =~ ^[0-9]+$ && "$after" =~ ^[0-9]+$ ]] && ((after >= before + 2)) \
+        || fail "Single and batch pricing reads did not produce Redis cache hits"
 }
 
 assert_bootstrap_state() {
@@ -804,6 +818,10 @@ cleanup
 info "Validating Compose configuration"
 compose config --quiet
 
+info "Preparing isolated Redis identities and private ACL delivery"
+./scripts/local-dev.sh init
+./scripts/local-dev.sh redis prepare
+
 info "Verifying isolated Keycloak provisioning, PKCE, machine grants and persistence"
 ./scripts/security-smoke-test.sh --combined
 python3 scripts/security/combined.py start
@@ -831,6 +849,7 @@ info "Starting Redis and verifying connectivity"
 compose up --detach rentflow-redis
 wait_for_service_health rentflow-redis 30
 assert_redis_ping
+./scripts/local-dev.sh redis verify
 
 info "Starting the shared observability collectors, stores, and exporters"
 compose up --detach rentflow-prometheus rentflow-loki rentflow-tempo rentflow-alloy \
@@ -863,6 +882,9 @@ create_pricing
 assert_pricing_readable
 assert_pricing_cached
 assert_pricing_cache_entry
+
+info "Verifying real single-item and batch Redis cache hits with restricted credentials"
+assert_pricing_cache_hits
 
 info "Verifying collected metrics, ECS logs, traces, exemplars, dashboards, and alerts"
 python3 scripts/observability-smoke-test.py --cancellation-serial "$CANCELLATION_SERIAL_NUMBER" \

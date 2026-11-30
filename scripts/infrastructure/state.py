@@ -1,6 +1,7 @@
 """Private, locked local state. Diagnostics never include external command output."""
 
 import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -83,7 +84,7 @@ class State:
         self.config = json.loads(run(["docker", "compose", "--project-directory", str(ROOT),
             "--file", str(ROOT / "compose.yaml"), "--profile", "observability", "config", "--format", "json"],
             "Compose configuration"))
-        self.path = Path(os.environ.get("INFRASTRUCTURE_STATE_DIR", ROOT / ".secrets/infrastructure"))
+        self.path = Path(self.config["secrets"]["redis_users_acl"]["file"]).parents[2]
         if not self.path.is_absolute():
             self.path = ROOT / self.path
         # Resolve ancestors only after rejecting aliases through symlinks.
@@ -129,6 +130,23 @@ class State:
         private_file(path)
         value = path.read_text().strip()
         require(bool(re.fullmatch(r"[A-Za-z0-9_-]{64}", value)), "Invalid stored credential; restore it explicitly")
+        binding = self.redis_binding(identity)
+        if binding:
+            require(hashlib.sha256(value.encode()).hexdigest() == binding["credentials"][identity],
+                    "Reserved Redis credential changed; restore the original source file")
+        return value
+
+    def redis_binding(self, identity):
+        if IDENTITIES.get(identity) != "redis":
+            return None
+        path = self.path / "redis/provisioned.json"
+        if not path.exists() and not path.is_symlink():
+            require(not (self.path / "runtime/redis/users.acl").exists(),
+                    "Redis provisioning record is missing; restore it before changing credentials")
+            return None
+        private_file(path)
+        value = json.loads(path.read_text())
+        require(value["project"] == self.target["project"], "Redis credential binding belongs to another project")
         return value
 
     def init_credentials(self):
@@ -136,11 +154,12 @@ class State:
         for identity in IDENTITIES:
             path = self.path / "credentials" / (identity + ".password")
             if not path.exists() and not path.is_symlink():
+                require(not self.redis_binding(identity), "Reserved Redis credential is missing; restore it explicitly")
                 write(path, secrets.token_urlsafe(48) + "\n")
             self.credential(identity)
 
     def rotate(self, identity):
         self.credential(identity)
-        # Phase 0 has no provisioned dependency users. A later schema must replace this operation
-        # with coordinated server rotation before enabling enforcement.
+        require(not self.redis_binding(identity),
+                "Local-only rotation is blocked for prepared/provisioned Redis users; coordinated rotation is a later increment")
         write(self.path / "credentials" / (identity + ".password"), secrets.token_urlsafe(48) + "\n")

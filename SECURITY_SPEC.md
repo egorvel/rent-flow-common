@@ -935,3 +935,143 @@ in the current suite.
 This completes Common infrastructure increment 1. Redis ACLs, Kafka identities/ACLs/TLS and Redis
 TLS remain separate increments. No Java source, sibling repository or private developer state
 was changed by this implementation.
+
+## 20. Infrastructure Phase 2 Common preparation and early Redis enforcement — 2026-11-30
+
+At the user's explicit request, Common enables Redis authentication immediately, ahead of the
+separate Pricing repository handoff. The normal Compose server disables `default` and loads
+`security/redis/policy.json` rendered into a private ACL file. This supersedes the earlier
+preparation-only sequencing for Common Redis enforcement, without completing Pricing's owned work.
+Kafka security and Redis TLS remain outside this increment.
+
+### Policy and delivery
+
+`scripts/infrastructure/redis.py` renders the checked-in command/key contract using SHA-256
+hashes of the existing Phase 0 passwords. Reinitialization preserves credentials and the CA.
+The client still uses the original password, held in private host-owned source files. Redis
+receives only its hashed policy and the monitor password required for its health check.
+
+| Recipient | Files and scope |
+| --- | --- |
+| Redis, UID/GID `999:1000` | `runtime/redis/users.acl`, `monitor.password`; individual read-only secret mounts, mode `0400` |
+| Redis exporter, UID/GID `59000:59000` | `runtime/redis-monitor/passwords.json`, in the pinned exporter's URI-to-password format |
+| Pricing, UID/GID `10001:10001` | Its own `spring.data.redis.username` and `spring.data.redis.password`, alongside its existing OAuth credential |
+| Host administrator | Protected `redis-admin` source password; never mounted into an application or exporter |
+
+Pricing is allowed only `rentflow:pricing:*` keys and explicit `GET`, `MGET`, expiring `SET`, `DEL`,
+connection initialization/closure, and `INFO` for Spring Redis health diagnostics. It has no cache
+enumeration, scripting, ACL administration, reconfiguration or flush permission. The monitor has
+no key permissions: its literal allowlist covers `PING`, client naming, `INFO`, configuration
+reads, latency and slowlog statistics, and command capability discovery used by the pinned
+exporter. No optional key scans/value collection/scripts are enabled. Admin permissions are
+explicit maintenance/inspection operations, including the existing smoke helper's read-only Lua
+inspection; server policy changes use file rendering and container recreation rather than live
+ACL mutation. See the JSON policy for the exact command/subcommand lists.
+
+The health script reads the monitor password file and sends `AUTH`/`PING` on `redis-cli` stdin,
+checks both replies and emits no password. The host CLI uses a small standard-library RESP2
+client (`redis_client.py`) to read a private credential and authenticate on the same connection.
+No password is placed in arguments, environment variables, URLs or diagnostics. Only bounded
+Redis error codes are reported. This helper is for Common administration/tests; Pricing retains
+its existing Spring/Lettuce connection factory and cache implementation.
+
+Pricing's active IDE/recipient trees contain only authentication properties. The two previously
+staged Pricing SSL bundle properties move to `staged-tls/pricing/`; known old generated TLS files
+are retired from its active trees. Existing OIDC files and sibling repositories are untouched.
+The transport remains plaintext on the current local port/network until TLS work is requested.
+
+### Explicit provisioning lifecycle
+
+```bash
+./scripts/local-dev.sh init
+./scripts/local-dev.sh policy plan redis
+./scripts/local-dev.sh policy apply redis
+./scripts/local-dev.sh redis verify
+./scripts/local-dev.sh start
+```
+
+`init` prepares source/derived host files without contacting Redis or changing live policy.
+`redis prepare` explicitly reserves credentials and writes UID-aware recipient copies without
+starting services. A reserved `redis/provisioned.json` records the project and credential hashes
+before runnable files are delivered, preventing interruption from opening a rotation gap.
+Missing or changed reserved credentials fail rather than being regenerated. Local-only rotation
+of all three Redis identities is blocked; unprovisioned Kafka identities remain independent.
+
+`policy plan [redis]` compares the desired ACL hash with the last explicitly applied hash and
+returns `2` for pending application. It is an offline plan, not a live Redis audit. `policy apply
+[redis]` prepares files, recreates only Redis plus already-running Pricing/Redis exporter callers,
+verifies loaded users/password hashes/commands/key patterns, then records the applied hash. It
+starts no unrelated applications and resets no database volume. Failed/interrupted application
+retains the reserved credentials and can be rerun explicitly. Ordinary `start` checks that files
+are prepared and application is recorded; it neither creates credentials nor applies policy.
+`redis verify` separately authenticates and reads back the loaded policy.
+
+The original version-1 foundation settings are preserved for compatibility; live Redis credential
+binding/application state is in the separate Redis record. The legacy `enforcement: false` fields
+on foundation settings/passive delivery inventories do not describe the running server. Compose
+explicitly mounts the prepared Redis/Pricing/exporter files. State paths are resolved from Compose's
+rendered secret source, so `.env` and exported `INFRASTRUCTURE_STATE_DIR` select the same location.
+
+Atomic replacement of a host file does not update an existing file bind mount. Policy updates
+therefore use explicit container recreation. Redis cache contents remain disposable and warm from
+PostgreSQL. Coordinated credential rotation and connection/certificate reload remain later work.
+
+### Pricing handoff
+
+Common's existing Pricing image already imports `/run/secrets/`, so the two new mounts supply
+credentials without a Java change. IDE runs must add the two authentication property files from
+Common's `ide/pricing/` to Pricing's private `.secrets/ide/`, preserving its OAuth property. Do not
+import the staged TLS directory.
+
+The separate Pricing request must:
+
+- Validate nonblank Redis username/password and required private-file delivery for secured runs,
+  without making a reachable Redis server a startup/readiness prerequisite.
+- Update its standalone Redis server/health/client Compose delivery and README to use the Common
+  policy/credentials contract rather than unauthenticated Redis or hardcoded passwords.
+- Extend its existing real Redis fixtures for single-cache and batch `MGET`, hits/misses, TTL,
+  mutation invalidation, cold startup, reconnect and visible authentication/ACL errors with
+  PostgreSQL fallback. Keep HTTP authorization before cache access and redact credentials from
+  exception output.
+- Run the owning repository's full Maven verification lifecycle and applicable container checks.
+
+This handoff is outstanding even when the unchanged Pricing image works in Common. In particular,
+the Pricing-owned secured-file validation and standalone configuration are not implemented here.
+
+### Acceptance
+
+`INFRASTRUCTURE_CONTAINER_TESTS=1 python3 scripts/infrastructure/test_redis.py -v` uses independent
+temporary projects/state, random loopback ports and real pinned Redis/exporter containers. It
+checks anonymous/default/wrong-password rejection, runtime key/command boundaries, monitor write
+denial, real exporter scrapes without ACL rejections, repeated policy application, credential
+preservation and rotation guards. Its fixture is available for Pricing implementation work; it
+never applies faults or volume resets to the developer's stack.
+
+The existing combined suite now provisions independent infrastructure state, authenticates cache
+inspection with the admin identity, and retains positive cache population checks. It additionally
+requests actual single and batch cached endpoints and requires Redis keyspace hits, so a successful
+PostgreSQL fallback cannot conceal broken authentication or an incomplete `GET`/`MGET` allowlist.
+Existing outage/recovery, HTTP/OIDC, cancellation/expiry, persistence and observability gates remain.
+
+Verification on 2026-11-30:
+
+- `INFRASTRUCTURE_CONTAINER_TESTS=1 python3 scripts/infrastructure/test_setup.py -v`: all 18
+  infrastructure regression tests passed, including UID-aware private delivery and CA preservation.
+- `INFRASTRUCTURE_CONTAINER_TESTS=1 python3 scripts/infrastructure/test_redis.py -v`: all three
+  focused state/real Redis/exporter tests passed.
+- `./scripts/container-smoke-test.sh`, using independent ports and temporary private state:
+  **`Combined container smoke verification passed`**. Both actual Pricing cache paths recorded
+  cache hits under the restricted credential; dependency outage/recovery, retained storage and
+  observability checks passed.
+- `./scripts/security-smoke-test.sh --pricing`, using a separate project/ports/private state:
+  **`Pricing security interoperability verification passed`**. Existing HTTP authorization,
+  denied-write cache/database inspection and provider failure/recovery assertions passed with
+  authenticated Redis.
+- Compose rendering, Python/shell syntax and `git diff --check` passed.
+
+After the isolated Redis and combined cache/monitoring checks passed, the requested early cutover
+was explicitly applied to the developer's local Common Redis. Its previously absent infrastructure
+state was initialized once, then `policy apply redis` recreated only Redis because no affected
+callers were running. Anonymous `PING` was rejected and the authenticated monitor `PING` passed;
+the offline plan reported no pending application. No business-data volume was reset and no sibling
+repository was modified. Pricing follow-up, Kafka security and Redis TLS remain outstanding.

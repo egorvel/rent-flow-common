@@ -1,8 +1,9 @@
 # Kafka and Redis security implementation plan
 
-Status: Common increments 0 and 1 implemented; increments 2–4 remain proposed. Implementation uses
-separate Common-, Pricing-, Inventory- and Reservation-scoped requests; completing an increment
-does not authorize later increments.
+Status: Common increments 0 and 1 implemented. Increment 2 Common preparation and early Redis
+enforcement are implemented; Pricing-owned validation, standalone configuration and service tests
+remain outstanding. Increments 3–4 remain proposed. Implementation uses separate Common-, Pricing-,
+Inventory- and Reservation-scoped requests; completing an increment does not authorize later increments.
 
 Implement service identities, permissions and encrypted connections during local development,
 then carry the same security model into production with different credentials, certificates
@@ -24,7 +25,7 @@ separate workstreams.
 | --- | --- | --- |
 | 0. Shared setup | Common | Repeatable private credential/certificate generation and delivery |
 | 1. Network restrictions | Common | Required connections work; unrelated containers cannot reach Redis/Kafka |
-| 2. Redis users and ACLs | Common preparation → Pricing → Common enforcement | Cache works with restricted credentials; unauthorized operations fail |
+| 2. Redis users and ACLs | Common preparation + requested early enforcement → Pricing follow-up | Cache works with restricted credentials; unauthorized operations fail |
 | 3. Kafka identities, ACLs and TLS | Common preparation → Inventory → Reservation → Common enforcement | Real secured publication, consumption, DLT and recovery work |
 | 4. Redis TLS and lifecycle verification | Common preparation → Pricing → Common enforcement and integrated checks | Encrypted Redis access, rotation/recovery and complete stack acceptance |
 
@@ -33,6 +34,9 @@ new security requirements in the normal stack only after its callers and operati
 ready. Keep each intermediate default stack usable and run the applicable completion gate.
 Prepared service changes must remain compatible with the existing stack until the coordinated
 configuration cutover; the completed secured setup must have no automatic unauthenticated fallback.
+For increment 2, the user explicitly requested immediate Redis authentication. Common now supplies
+the existing Pricing image's supported credential properties, authenticated health checks and
+exporter configuration together; Pricing-owned setup validation and standalone support follow.
 
 ## 0. Prepare credentials, certificates and local tooling
 
@@ -87,9 +91,9 @@ dependency-specific increments.
   through the later service-scoped requests.
 
 **Implemented interface:** `local-dev.sh init`, `recipients apply [name]`, `verify [--containers]`,
-`certificates issue|renew kafka`, `policy plan|apply` (live apply is explicitly unavailable), and
+`certificates issue|renew kafka`, `policy plan|apply [redis]`, and
 `rotate-credential <identity> --local-only` for unprovisioned Phase 0 source credentials. Private
-state uses the exported `INFRASTRUCTURE_STATE_DIR` override. The development CA lasts 3650 days;
+state uses `INFRASTRUCTURE_STATE_DIR` from the shell or `.env`. The development CA lasts 3650 days;
 Kafka server certificates last 90 days, with expiry warnings within 30 days. See the
 [implementation contract and acceptance](SECURITY_SPEC.md#18-infrastructure-phase-0--2026-11-26)
 for staged property files, delivery, rotation limits and recovery.
@@ -182,42 +186,92 @@ References: [Compose networks](https://docs.docker.com/reference/compose-file/ne
 
 ## 2. Introduce Redis users and ACLs
 
-**Order: Common preparation → Pricing client support → Common enforcement.**
+**Order: Common preparation and requested early enforcement → Pricing follow-up.**
+
+Common preparation and normal-stack Redis authentication are implemented. The user explicitly
+requested enforcement before the separate Pricing task. Common mounts username/password through
+Pricing's existing Spring config-tree import, so its current image works with restricted credentials.
+Pricing-owned required-file validation, standalone configuration and service tests remain pending;
+the full increment is not complete. See the
+[implementation and handoff contract](SECURITY_SPEC.md#20-infrastructure-phase-2-common-preparation-and-early-redis-enforcement--2026-11-30).
+
+| Decision | Agreed approach |
+| --- | --- |
+| Identities and credentials | Use `pricing-cache`, `redis-monitor` and `redis-admin`, reusing their independent Phase 0 passwords without regeneration. Disable default unauthenticated access at enforcement. |
+| Pricing key scope | Use `rentflow:pricing:*`, covering current and future Pricing cache versions without granting another service's namespace. |
+| Command permissions | Use explicit allowlists derived from the real Pricing client and configured exporter. Do not grant broad command categories or unused cache-wide operations for convenience. |
+| ACL source and local application | Render a private ACL file containing Redis-compatible SHA-256 password hashes from the protected source credentials. Explicitly recreate Redis to load the selected mounted file; do not assume file replacement or ordinary restart reloads a replaced bind-mounted file. |
+| Monitoring and health | Preserve current metrics with only their required permissions. Use `redis-monitor` for exporter access and authenticated health checks, including `PING`; keep administrative credentials with explicit provisioning/maintenance tools. |
+| Credential delivery | Deliver authentication properties in Phase 2. Use the exporter's supported password-file format. |
+| Missing configuration and cache failures | When secured configuration is enabled, missing required private credential files produce a setup/configuration error. Runtime Redis outages, authentication failures and ACL errors retain PostgreSQL fallback and bounded diagnostics. |
+| Verification scope | Extend existing Redis integration fixtures and the combined smoke suite with focused authentication/permission and real cache-use checks; add no general infrastructure probe framework. |
 
 ### Common preparation
 
-- Define proposed users `pricing-cache`, `redis-monitor` and `redis-admin`, each with a separate
-  generated credential. Disable anonymous/default unauthenticated access at enforcement.
-- Prepare a rendered private ACL file and the configuration/mounts needed to load it.
+- Define users `pricing-cache`, `redis-monitor` and `redis-admin` using the existing Phase 0
+  source credentials. Prepare default-user disablement for the coordinated enforcement step.
+- Prepare a rendered private ACL file with password hashes and the configuration/read-only
+  mounts needed to load it. Source client passwords remain in their protected private files;
+  hashes do not replace the passwords clients need for authentication. Keep policy application
+  explicit and separate from initialization, credential generation and ordinary startup.
 - Restrict Pricing to its `rentflow:pricing:*` key namespace and required commands. Derive the
   allowlist from actual single/batch reads, writes, expiry, invalidation and client initialization.
-  Key patterns alone do not constrain database-wide commands such as `FLUSHALL`.
-- Give the exporter only the permissions needed for its configured metrics. Use the admin
-  identity for explicit maintenance and smoke data inspection that exceeds runtime permissions.
+  Current cache flows use `GET`, `SET` with expiration, `DEL` and batch `MGET`; finalize the
+  literal allowlist with the pinned Spring/Lettuce client. Application flows do not use cache-wide
+  clear, `KEYS` or `SCAN`. Key patterns alone do not constrain database-wide commands such as
+  `FLUSHALL`; do not grant flushing, ACL administration or server reconfiguration to Pricing.
+- Give the exporter only the permissions needed for its current metrics, without enabling
+  optional key-value collection, scanning or scripting merely to follow a broad example ACL.
+  Render its supported private password-file configuration. Use `redis-monitor` for health
+  checks and keep `redis-admin` outside application/exporter containers. Maintenance and smoke
+  inspection needing broader commands must use the admin identity rather than widen runtime ACLs.
+- Separate Pricing's authentication delivery from the existing staged TLS properties. Prepare
+  provisioning-state tracking and the guard against local-only rotation of active Redis identities
+  before enforcement, preserving existing credentials and unrelated infrastructure state.
 - Prepare an isolated authenticated Redis fixture before changing the normal server default.
+  Implemented in `scripts/infrastructure/test_redis.py`, using real Redis/exporter containers.
 
 ### Pricing changes
 
 - Configure Redis username/password through supported Spring configuration, using private
-  files for credentials. Update IDE instructions and standalone Compose delivery as well.
+  files for credentials. Update IDE instructions and standalone Compose delivery as well. Enable
+  required credential-file validation for secured runs. Common already enables authentication;
+  standalone and IDE instructions must now follow that contract. Missing files must produce a
+  configuration error without making Redis availability a startup/readiness requirement.
 - Test the actual `RedisCacheManager` and batch `RedisTemplate` paths with the restricted user.
-  Include cache hits, misses, TTL, mutation invalidation and connection initialization.
+  Include cache hits, misses, TTL, mutation invalidation and connection initialization. Retain the
+  existing cache architecture; do not replace it with a custom Redis authentication/client layer.
 - Preserve current optional-cache behavior, HTTP authorization and PostgreSQL fallback.
   Authentication or ACL errors must remain visible in bounded operational diagnostics, even
-  when requests successfully fall back to PostgreSQL.
+  when requests successfully fall back to PostgreSQL. Reuse existing error counters/rate-limited
+  logging and verify that authentication failures cannot expose passwords in exception output.
 
 ### Common enforcement and acceptance
 
 - Enable the ACL configuration and deliver Pricing's runtime credential. Update Redis health
-  checks, the exporter, host tools and smoke scripts to use appropriate identities.
+  checks, the exporter, host tools and smoke scripts to use appropriate identities. Recreate Redis
+  and affected clients in the coordinated cutover so the selected mounts/configuration take effect.
+  Keep subsequent local policy updates explicit: render the ACL file and recreate Redis. Cache
+  contents remain disposable and repopulate from PostgreSQL; do not reset business-data volumes.
 - Verify missing/wrong credentials fail; Pricing cannot access an unrelated key, change ACLs,
-  reconfigure Redis or flush the database. Verify the monitor cannot write cache values.
+  reconfigure Redis or flush the database. Verify the monitor cannot write cache values. These
+  are Redis authentication/permission assertions; an HTTP fallback response may still succeed.
 - Assert positive cache population/hits directly: a successful fallback response must not hide
-  a broken credential or incomplete allowlist.
+  a broken credential or incomplete allowlist. Cover both single-item and batch operations.
 - Recheck Redis outage/recovery, application restart, HTTP permissions and the combined suite.
 
-This increment initially retains the current local unencrypted transport. TLS is completed in
-increment 4; authentication alone does not protect traffic from interception.
+**Implemented policy and interface:** [security/redis/policy.json](security/redis/policy.json) defines
+the explicit runtime, monitor and maintenance allowlists, validated with the current Pricing image
+and pinned exporter. `policy plan|apply [redis]`, `redis prepare|status|verify` and
+`redis <identity> <command> [arguments]` use protected source files; passwords never appear in
+command arguments. Active Pricing delivery contains only `spring.data.redis.username/password`;
+Policy application recreates Redis and already-running affected callers;
+ordinary startup never applies pending changes.
+
+**Common acceptance:** 18 infrastructure regression tests and three focused Redis tests passed.
+The combined suite reported **`Combined container smoke verification passed`**, including real
+single/batch cache hits, Redis outage recovery, authenticated exporter scrapes and retained-volume
+recreation. Pricing must still complete its owned acceptance above.
 
 References: [Redis ACLs](https://redis.io/docs/latest/operate/oss_and_stack/management/security/acl/),
 [Redis security](https://redis.io/docs/latest/operate/oss_and_stack/management/security/),
