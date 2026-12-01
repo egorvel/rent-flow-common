@@ -6,7 +6,7 @@ import re
 import secrets
 import subprocess
 
-from state import SetupError, private_dir, private_file, require, run, write
+from state import IDENTITIES, SetupError, private_dir, private_file, require, run, write
 
 CA_DAYS = 3650
 SERVER_DAYS = 90
@@ -96,7 +96,8 @@ class Certificates:
         pending = self.root / ".ca.pending"
         require(not pending.exists() and not pending.is_symlink(),
                 "Interrupted CA generation: inspect certificates/.ca.pending and restore/promote the original pair explicitly")
-        dependents = (self.state.path / "credentials").exists() or (self.root / "kafka").exists()
+        dependents = any((self.state.path / "credentials" / (identity + ".password")).exists()
+                         for identity, dependency in IDENTITIES.items() if dependency == "kafka") or (self.root / "kafka").exists()
         if not self.ca.exists() and not self.ca.is_symlink():
             require(not self.identity.exists() and not self.identity.is_symlink() and not dependents,
                     "CA is missing from existing state; restore the original CA explicitly")

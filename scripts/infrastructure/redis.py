@@ -51,17 +51,16 @@ def prepare(state):
     from delivery import deliver
     reserve(state)
     render(state)
-    for recipient in ("redis", "redis-monitor", "pricing"):
-        deliver(state, recipient)
+    deliver(state, "redis")
     print("Redis ACL and recipient files prepared; source credentials preserved.")
 
 
 def require_prepared(state):
     from delivery import recipient_files
-    require(bool(state.redis_binding("redis-admin")), "Run local-dev.sh redis prepare before starting Redis")
+    require(bool(state.redis_binding("redis-admin")), "Run local-redis.sh prepare before starting Redis")
     private_file(state.path / "redis/users.acl")
     require((state.path / "redis/users.acl").read_text() == acl(state),
-            "Redis policy files differ; run redis prepare and explicitly apply policy")
+            "Redis policy files differ; run local-redis.sh prepare and explicitly apply policy")
     for recipient, required in (("redis", {"users.acl", "monitor.password"}),
                                 ("redis-monitor", {"passwords.json"}),
                                 ("pricing", {"spring.data.redis.username", "spring.data.redis.password"})):
@@ -69,7 +68,7 @@ def require_prepared(state):
         private_file(descriptor)
         delivery = json.loads(descriptor.read_text())
         require({Path(m["source"]).name for m in delivery["mounts"]} == required,
-                "Incomplete Redis recipient files; run redis prepare")
+                "Incomplete Redis recipient files; run local-redis.sh prepare")
         expected = {name: hashlib.sha256(value.encode() if isinstance(value, str) else value).hexdigest()
                     for name, value in recipient_files(state, recipient).items()}
         require(delivery["content_sha256"] == expected, "Redis recipient files are stale; prepare and explicitly apply policy")

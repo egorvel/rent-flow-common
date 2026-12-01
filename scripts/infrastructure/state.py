@@ -118,7 +118,7 @@ class State:
 
     def check_target(self):
         path = self.path / "settings.json"
-        require(path.exists(), "Run local-dev.sh init first")
+        require(path.exists(), "Run local-redis.sh init or local-kafka.sh init first")
         private_file(path)
         require(json.loads(path.read_text()) == self.target,
                 "State target differs; use a separate infrastructure state directory/project")
@@ -149,9 +149,11 @@ class State:
         require(value["project"] == self.target["project"], "Redis credential binding belongs to another project")
         return value
 
-    def init_credentials(self):
+    def init_credentials(self, dependency):
         private_dir(self.path / "credentials")
-        for identity in IDENTITIES:
+        for identity, owner in IDENTITIES.items():
+            if owner != dependency:
+                continue
             path = self.path / "credentials" / (identity + ".password")
             if not path.exists() and not path.is_symlink():
                 require(not self.redis_binding(identity), "Reserved Redis credential is missing; restore it explicitly")

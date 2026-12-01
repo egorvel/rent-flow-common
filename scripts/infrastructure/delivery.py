@@ -15,6 +15,8 @@ RECIPIENTS = {
     "redis-monitor": "rentflow-redis-exporter", "kafka-monitor": "rentflow-kafka-exporter",
     "kafka": "rentflow-kafka",
 }
+DEPENDENCY_RECIPIENTS = {"redis": ("redis", "redis-monitor", "pricing"),
+                        "kafka": ("inventory", "reservation", "kafka-monitor", "kafka")}
 
 
 def jaas(state, identity):
@@ -37,14 +39,16 @@ def application_files(state, application, ca_path):
             for key, value in kafka_properties(state, identity, ca_path).items()}
 
 
-def host_files(state):
+def host_files(state, dependency):
     ca_path = state.path / "certificates/ca/cert.pem"
     files = {}
     for application in APPLICATIONS:
+        if IDENTITIES[APPLICATIONS[application]] != dependency:
+            continue
         for filename, value in application_files(state, application, ca_path).items():
             files["ide/" + application + "/" + filename] = value
-    for identity, dependency in IDENTITIES.items():
-        if dependency != "kafka" or identity in ("kafka-broker", "kafka-controller"):
+    for identity, owner in IDENTITIES.items():
+        if dependency != "kafka" or owner != "kafka" or identity in ("kafka-broker", "kafka-controller"):
             continue
         properties = kafka_properties(state, identity, ca_path)
         content = "# Phase 0 fragment; security.protocol and sasl.mechanism are intentionally unset.\n"
@@ -53,13 +57,17 @@ def host_files(state):
     return files
 
 
-def prepare_host_files(state):
+def prepare_host_files(state, dependency):
+    if dependency == "kafka":
+        for filename, content in host_files(state, dependency).items():
+            write(state.path / filename, content)
+        return
     # Redis maintenance uses the source credentials; its old JSON copies have no reader.
     cli = state.path / "cli"
     if cli.exists() or cli.is_symlink():
         private_dir(cli)
-        for identity, dependency in IDENTITIES.items():
-            if dependency == "redis":
+        for identity, owner in IDENTITIES.items():
+            if owner == "redis":
                 old = cli / (identity + ".json")
                 if old.exists() or old.is_symlink():
                     private_file(old)
@@ -82,7 +90,7 @@ def prepare_host_files(state):
             directory.rmdir()
     if staged.exists() and not any(staged.iterdir()):
         staged.rmdir()
-    for filename, content in host_files(state).items():
+    for filename, content in host_files(state, dependency).items():
         write(state.path / filename, content)
 
 
@@ -146,9 +154,10 @@ def runtime_user(state, name):
     return tuple(map(int, values))
 
 
-def deliver(state, selected=None):
-    names = [selected] if selected else list(RECIPIENTS)
-    require(all(name in RECIPIENTS for name in names), "Unknown recipient")
+def deliver(state, dependency, selected=None):
+    names = [selected] if selected else DEPENDENCY_RECIPIENTS[dependency]
+    require(all(name in DEPENDENCY_RECIPIENTS[dependency] for name in names),
+            "Recipient does not belong to " + dependency)
     if set(names) & {"pricing", "redis", "redis-monitor"}:
         from redis import reserve, render
         reserve(state)
@@ -199,8 +208,8 @@ def deliver(state, selected=None):
         print("Prepared recipient: " + name)
 
 
-def verify_containers(state):
-    for name in RECIPIENTS:
+def verify_containers(state, dependency):
+    for name in DEPENDENCY_RECIPIENTS[dependency]:
         directory = state.path / "runtime" / name
         descriptor = directory / "delivery.json"
         require(descriptor.exists(), "Run recipients apply before container verification")

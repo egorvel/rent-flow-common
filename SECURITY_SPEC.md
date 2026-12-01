@@ -723,17 +723,24 @@ No authentication, ACL or TLS enforcement is activated by this increment.
 
 ### Ownership and private state
 
-`scripts/local-dev.sh` delegates explicit setup operations to `scripts/infrastructure/manage.py`.
-The modules use Python's standard library and OpenSSL 3. State defaults to ignored
-`.secrets/infrastructure/`; `INFRASTRUCTURE_STATE_DIR` is an exported shell override, independent
-of Keycloak's `SECURITY_STATE_DIR`. Relative overrides resolve against Common. Paths inside
+`scripts/local-redis.sh` and `scripts/local-kafka.sh` delegate their own setup operations to
+`scripts/infrastructure/manage.py` with an explicit internal dependency scope. `local-dev.sh`
+only manages whole-stack start/stop/status/logs; it delegates startup to dependency scripts and
+never dispatches setup/policy commands. Keycloak retains `local-keycloak.sh`.
+The modules use Python's standard library; Kafka certificate operations use OpenSSL 3. State
+defaults to ignored `.secrets/infrastructure/`; `INFRASTRUCTURE_STATE_DIR` selects another path
+through the shell or `.env`, independently of Keycloak's `SECURITY_STATE_DIR`.
+Relative overrides resolve against Common. Paths inside
 Common must remain under `.secrets/`; state paths containing symlinks, commas, backslashes or
 newlines are rejected. Infrastructure and Keycloak state cannot overlap.
 
 `settings.json` binds version-1 state to the rendered Compose project with `enforcement: false`.
 A changed project or state schema is rejected rather than retargeted. An exclusive operation
 lock prevents concurrent setup operations. Compose rendering is captured and never printed;
-initialization does not need daemon access, start services or touch Docker volumes.
+initialization does not need daemon access, start services or touch Docker volumes. Redis and
+Kafka scripts share the lock and existing state layout but initialize/validate only their own
+credentials and files. Redis setup neither generates Kafka/CA material nor requires it to be valid;
+Kafka setup can run before or after Redis without changing Redis's sources or provisioning record.
 
 | Private artifact | Contract |
 | --- | --- |
@@ -766,8 +773,8 @@ usage, and cover DNS SANs `rentflow-kafka`, `localhost` and IP SAN `127.0.0.1`. 
 independent random serials. Certificate generation and trust delivery apply only to Kafka;
 Redis TLS is excluded from the agreed infrastructure scope.
 
-`init` prepares the CA and first Kafka certificate. Repeated initialization/issuance validates
-and preserves both. Verification warns within 30 days of expiry; expired/invalid material fails
+`local-kafka.sh init` prepares the CA and first Kafka certificate. Repeated initialization/issuance
+validates and preserves both. Verification warns within 30 days of expiry; expired/invalid material fails
 with a bounded diagnostic. No workstation/JVM global trust store is changed. Client files
 reference only the CA certificate; no application or exporter receives a server or CA private key.
 Kafka's server recipient alone receives its leaf private key and broker/controller material.
@@ -775,9 +782,9 @@ Kafka's server recipient alone receives its leaf private key and broker/controll
 Explicit Kafka certificate renewal is:
 
 ```bash
-./scripts/local-dev.sh certificates renew kafka
-./scripts/local-dev.sh recipients apply kafka
-./scripts/local-dev.sh verify --containers
+./scripts/local-kafka.sh certificates renew
+./scripts/local-kafka.sh recipients apply kafka
+./scripts/local-kafka.sh verify --containers
 ```
 
 Renewal creates a new leaf generation and atomically switches `current`, preserving the CA and
@@ -788,9 +795,11 @@ credentials and CA material.
 
 ### Delivery and application handoff
 
-`recipients apply [name]` prepares all recipients or just `pricing`, `inventory`, `reservation`,
-`redis-monitor`, `kafka-monitor`, or `kafka`. It requires the pinned Redis/Kafka/exporter images
-already present. Source secrets stay host-owned. A network-disabled helper mounts only one
+`local-redis.sh recipients apply [name]` prepares its three recipients: `redis`, `redis-monitor`
+and `pricing`. `local-kafka.sh recipients apply [name]` prepares `inventory`, `reservation`,
+`kafka-monitor` and `kafka`. A named recipient must belong to that script's dependency. Delivery
+requires the relevant pinned Redis/Kafka/exporter images already present. Source secrets stay
+host-owned. A network-disabled helper mounts only one
 selected recipient copy at a time to set ownership and mode `0400`. Applications use UID/GID
 `10001:10001`; Kafka/exporter users are resolved from the pinned images before delivery.
 The checked images resolve to Kafka `1000:1000`, Redis exporter `59000:59000` and Kafka exporter
@@ -817,8 +826,10 @@ with their owning later increments. Existing OIDC imports and ordinary startup a
 
 ### Explicit lifecycle and recovery
 
-`policy plan` reports that server enforcement is deferred. `policy apply` fails explicitly and
-does not contact a dependency. No Redis ACL or Kafka user/topic provisioning is implemented here.
+Foundation preparation does not apply live policy. `local-redis.sh policy plan|apply|verify` owns
+Redis's later enforcement contract in section 20. Kafka policy/provisioning will be implemented in
+`local-kafka.sh` during increment 3; its policy operations currently fail explicitly without
+contacting the broker. Neither script takes an extra dependency target for policy commands.
 
 `rotate-credential <identity> --local-only` explicitly replaces one **unprovisioned Phase 0** source
 credential and refreshes derived host files; `recipients apply` refreshes container copies afterward.
@@ -826,8 +837,10 @@ The flag is mandatory. This operation never authenticates to a server, revokes a
 closes a connection. Before later enforcement, replace this local-only lifecycle with coordinated
 server provisioning/rotation. Complete server rejection/reload/connection tests in increment 4.
 
-For interrupted initialization, rerun `init`: existing complete CA/certificates and valid
-credentials are preserved, missing credentials are generated, and derived files are refreshed.
+For interrupted initialization, rerun the affected dependency's `init`: its existing valid
+credentials are preserved, missing unreserved credentials are generated, and derived files are
+refreshed. Kafka initialization also preserves and validates its complete CA/certificates.
+Redis-only state legitimately has no CA or Kafka credentials.
 Incomplete or inconsistent CA material requires explicit recovery. A missing CA directory or
 identity record in retained state is an error, and a different valid CA pair is rejected by the
 persisted certificate fingerprint. `.ca.pending` records an
@@ -989,28 +1002,33 @@ credentials directly. Runtime recipient copies remain necessary for container ow
 ### Explicit provisioning lifecycle
 
 ```bash
-./scripts/local-dev.sh init
-./scripts/local-dev.sh policy plan redis
-./scripts/local-dev.sh policy apply redis
-./scripts/local-dev.sh redis verify
+./scripts/local-redis.sh init
+./scripts/local-redis.sh policy plan
+./scripts/local-redis.sh policy apply
+./scripts/local-redis.sh policy verify
 ./scripts/local-dev.sh start
 ```
 
-`init` prepares source/derived host files without contacting Redis or changing live policy.
-`redis prepare` explicitly reserves credentials and writes UID-aware recipient copies without
-starting services. A reserved `redis/provisioned.json` records the project and credential hashes
+`local-redis.sh init` prepares only Redis source/derived host files without contacting Redis or
+changing live policy. `local-redis.sh prepare` explicitly reserves credentials and writes
+UID-aware recipient copies without starting services. A reserved `redis/provisioned.json` records
+the project and credential hashes
 before runnable files are delivered, preventing interruption from opening a rotation gap.
 Missing or changed reserved credentials fail rather than being regenerated. Local-only rotation
 of all three Redis identities is blocked; unprovisioned Kafka identities remain independent.
 
-`policy plan [redis]` compares the desired ACL hash with the last explicitly applied hash and
-returns `2` for pending application. It is an offline plan, not a live Redis audit. `policy apply
-[redis]` prepares files, recreates only Redis plus already-running Pricing/Redis exporter callers,
+`local-redis.sh policy plan` compares the desired ACL hash with the last explicitly applied hash and
+returns `2` for pending application. It is an offline plan, not a live Redis audit.
+`local-redis.sh policy apply` prepares files, recreates only Redis plus already-running
+Pricing/Redis exporter callers,
 verifies loaded users/password hashes/commands/key patterns, then records the applied hash. It
 starts no unrelated applications and resets no database volume. Failed/interrupted application
-retains the reserved credentials and can be rerun explicitly. Ordinary `start` checks that files
-are prepared and application is recorded; it neither creates credentials nor applies policy.
-`redis verify` separately authenticates and reads back the loaded policy.
+retains the reserved credentials and can be rerun explicitly.
+`local-redis.sh policy verify` separately authenticates and reads back the loaded policy.
+`local-redis.sh verify [--containers]` checks private files and optionally disposable container
+mounts without requiring a live Redis server. `local-redis.sh cli <identity> <command> [arguments]`
+handles host-side inspection. Redis start checks preparation and the applied-policy record,
+then starts the server; it neither initializes files nor implicitly applies policy.
 
 The original version-1 foundation settings are preserved for compatibility; live Redis credential
 binding/application state is in the separate Redis record. The legacy `enforcement: false` fields
@@ -1078,7 +1096,7 @@ Verification on 2026-11-30:
 
 After the isolated Redis and combined cache/monitoring checks passed, the requested early cutover
 was explicitly applied to the developer's local Common Redis. Its previously absent infrastructure
-state was initialized once, then `policy apply redis` recreated only Redis because no affected
+state was initialized once, then explicit Redis policy application recreated only Redis because no affected
 callers were running. Anonymous `PING` was rejected and the authenticated monitor `PING` passed;
 the offline plan reported no pending application. No business-data volume was reset and no sibling
 repository was modified. Pricing follow-up, Kafka security and credential lifecycle verification
@@ -1090,3 +1108,23 @@ cleanup and preservation of unrelated files/source credentials, authentication-o
 real Redis/exporter ACL acceptance, and the existing Kafka certificate/trust and container delivery
 checks. The earlier combined/Pricing smoke results above remain evidence from the original
 Phase 2 implementation; this scope change does not modify Compose or the runtime ACL policy.
+
+Verification of dependency script separation on 2026-12-01:
+
+- All 24 infrastructure tests passed with `INFRASTRUCTURE_CONTAINER_TESTS=1`. Redis-only setup
+  requires no Kafka credentials/CA, either initialization order preserves the other dependency's
+  files, and cross-dependency identities/recipients are rejected. Existing credential, CA,
+  rotation-guard, recipient-mount and real Redis/exporter ACL acceptance remain covered.
+- `./scripts/container-smoke-test.sh` reported **`Combined container smoke verification passed`**.
+  It applies Redis policy through `local-redis.sh`, starts the dependency stack through
+  `local-dev.sh`, and retains cache, provider, event, outage/recovery and recreation checks.
+- `./scripts/security-smoke-test.sh --pricing` reported
+  **`Pricing security interoperability verification passed`** using the new Redis wrapper.
+  The first attempt encountered an occupied observer port; the rerun used independently checked
+  free ports and passed without changing application assertions or timeouts.
+- The single obsolete preparation command in Pricing's README was updated; its required
+  `mvn -B -ntp clean verify` completed successfully on installed Java 25.
+- Existing local Redis/Kafka source files verify through the new scripts without credential or
+  certificate changes. The developer's stopped stack was not started for these checks.
+- Script help, rejection of former `local-dev.sh` setup commands, Python/shell syntax,
+  local documentation links and whitespace checks passed.

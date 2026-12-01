@@ -21,8 +21,8 @@ Provision once, then start dependencies:
 ```bash
 ./scripts/local-keycloak.sh init
 ./scripts/local-keycloak.sh bootstrap
-./scripts/local-dev.sh init
-./scripts/local-dev.sh policy apply redis
+./scripts/local-redis.sh init
+./scripts/local-redis.sh policy apply
 ./scripts/local-dev.sh start
 ```
 
@@ -34,7 +34,8 @@ For development users (`customer-a`, `customer-b`, `staff`):
 
 Private state lives in ignored `.secrets/security/` and `.secrets/infrastructure/`.
 Set `INFRASTRUCTURE_STATE_DIR` in `.env` or the shell to use another infrastructure directory.
-Repeating `init` preserves existing credentials and certificates.
+Each dependency script owns its setup. `local-dev.sh` only manages the shared stack.
+Use `./scripts/local-kafka.sh init` for staged Kafka security files and certificates.
 
 | Dependency | Host address | Compose address |
 | --- | --- | --- |
@@ -88,9 +89,9 @@ Do not import the staged Kafka properties.
 | --- | --- |
 | `./scripts/local-dev.sh start\|stop\|status\|logs` | Manage dependencies; stop preserves data |
 | `./scripts/local-postgres.sh help` | PostgreSQL commands |
-| `./scripts/local-kafka.sh help` | Kafka commands and topic inspection |
+| `./scripts/local-kafka.sh help` | Kafka management, security preparation and certificates |
 | `./scripts/local-keycloak.sh help` | Identity management and browser verification |
-| `./scripts/local-dev.sh verify` | Check private infrastructure files |
+| `./scripts/local-redis.sh help` | Redis setup, ACLs, credentials and inspection |
 
 PostgreSQL/Kafka `reset` deletes their volumes. `docker compose --profile observability down`
 preserves volumes; adding `--volumes` deletes data, including identity and telemetry storage.
@@ -108,15 +109,15 @@ Recreate Pricing and Reservation after refreshing their mounted credentials.
 Redis requires authentication and uses plaintext TCP. Inspect or apply its policy with:
 
 ```bash
-./scripts/local-dev.sh policy plan redis
-./scripts/local-dev.sh policy apply redis
-./scripts/local-dev.sh redis verify
-./scripts/local-dev.sh redis redis-monitor PING
+./scripts/local-redis.sh policy plan
+./scripts/local-redis.sh policy apply
+./scripts/local-redis.sh policy verify
+./scripts/local-redis.sh cli redis-monitor PING
 ```
 
 Both `policy plan` commands exit with `2` for pending changes; startup does not apply them.
 Redis policy application recreates Redis and already-running Pricing/Redis exporter containers.
-For other Redis commands, use `./scripts/local-dev.sh redis <identity> <command> [arguments]`;
+For other Redis commands, use `./scripts/local-redis.sh cli <identity> <command> [arguments]`;
 credentials are read from private files. Restore missing reserved credentials from backup.
 See the [security walkthrough](SECURITY_WALKTHROUGH.md) for credential management and recovery,
 and the [infrastructure security contract](SECURITY_SPEC.md#20-infrastructure-phase-2-common-preparation-and-early-redis-enforcement--2026-11-30)

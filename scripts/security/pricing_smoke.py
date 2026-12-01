@@ -89,7 +89,7 @@ def main():
             "--tuples-only", "--no-align", "--command",
             "SELECT COALESCE(json_agg(row_to_json(p) ORDER BY p.serial_number)::text, '[]') FROM pricing.pricing_entries p", capture=True)
         # Inspect cache values using the private-file admin CLI; never read recipient secrets.
-        cache = subprocess.run([str(ROOT / "scripts/local-dev.sh"), "redis", "redis-admin", "EVAL",
+        cache = subprocess.run([str(ROOT / "scripts/local-redis.sh"), "cli", "redis-admin", "EVAL",
             "local out={} for _,k in ipairs(redis.call('KEYS','rentflow:pricing:v1:*')) do "
             "table.insert(out,{k,redis.call('GET',k)}) end table.sort(out,function(a,b) return a[1]<b[1] end) "
             "return cjson.encode(out)", "0"], cwd=ROOT, env=local.env, capture_output=True, text=True)

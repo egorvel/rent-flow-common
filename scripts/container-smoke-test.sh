@@ -159,7 +159,7 @@ assert_http_status() {
 assert_redis_ping() {
     local response
 
-    response="$(./scripts/local-dev.sh redis redis-monitor PING)"
+    response="$(./scripts/local-redis.sh cli redis-monitor PING)"
     [[ "$response" == "PONG" ]] || fail "Redis did not respond to PING"
 }
 
@@ -167,23 +167,23 @@ assert_pricing_cache_entry() {
     local exists
     local ttl
 
-    exists="$(./scripts/local-dev.sh redis redis-admin EXISTS "$PRICING_CACHE_KEY")"
+    exists="$(./scripts/local-redis.sh cli redis-admin EXISTS "$PRICING_CACHE_KEY")"
     [[ "$exists" == "1" ]] || fail "Pricing did not populate its Redis cache entry"
 
-    ttl="$(./scripts/local-dev.sh redis redis-admin TTL "$PRICING_CACHE_KEY")"
+    ttl="$(./scripts/local-redis.sh cli redis-admin TTL "$PRICING_CACHE_KEY")"
     [[ "$ttl" =~ ^[0-9]+$ ]] && ((ttl > 0)) \
         || fail "Pricing cache entry does not have a positive TTL"
 }
 
 assert_pricing_cache_hits() {
     local before after response
-    before="$(./scripts/local-dev.sh redis redis-admin INFO stats | awk -F: '/^keyspace_hits:/ {gsub(/\r/, "", $2); print $2}')"
+    before="$(./scripts/local-redis.sh cli redis-admin INFO stats | awk -F: '/^keyspace_hits:/ {gsub(/\r/, "", $2); print $2}')"
     assert_pricing_cached
     response="$(auth_curl --fail --silent --show-error --max-time 5 --request POST \
         --header 'Content-Type: application/json' --data '["SMOKE-001"]' \
         "${PRICING_BASE_URL}/api/v1/pricing/batch/cached")"
     [[ "$response" == "[$EXPECTED_PRICING]" ]] || fail "Cached batch pricing did not match the persisted pricing"
-    after="$(./scripts/local-dev.sh redis redis-admin INFO stats | awk -F: '/^keyspace_hits:/ {gsub(/\r/, "", $2); print $2}')"
+    after="$(./scripts/local-redis.sh cli redis-admin INFO stats | awk -F: '/^keyspace_hits:/ {gsub(/\r/, "", $2); print $2}')"
     [[ "$before" =~ ^[0-9]+$ && "$after" =~ ^[0-9]+$ ]] && ((after >= before + 2)) \
         || fail "Single and batch pricing reads did not produce Redis cache hits"
 }
@@ -819,8 +819,8 @@ info "Validating Compose configuration"
 compose config --quiet
 
 info "Preparing isolated Redis identities and private ACL delivery"
-./scripts/local-dev.sh init
-./scripts/local-dev.sh redis prepare
+./scripts/local-redis.sh init
+./scripts/local-redis.sh prepare
 
 info "Verifying isolated Keycloak provisioning, PKCE, machine grants and persistence"
 ./scripts/security-smoke-test.sh --combined
@@ -846,10 +846,11 @@ wait_for_service_health rentflow-kafka 90
 assert_kafka_smoke_event_readable
 
 info "Starting Redis and verifying connectivity"
-compose up --detach rentflow-redis
+./scripts/local-redis.sh policy apply
+./scripts/local-dev.sh start
 wait_for_service_health rentflow-redis 30
 assert_redis_ping
-./scripts/local-dev.sh redis verify
+./scripts/local-redis.sh policy verify
 
 info "Starting the shared observability collectors, stores, and exporters"
 compose up --detach rentflow-prometheus rentflow-loki rentflow-tempo rentflow-alloy \

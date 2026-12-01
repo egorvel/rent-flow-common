@@ -17,6 +17,32 @@ from test_setup import Fixture
 
 
 class RedisStateTests(Fixture, unittest.TestCase):
+    dependencies = ("redis",)
+
+    def test_redis_setup_is_independent_of_kafka_state(self):
+        self.assertFalse((self.state / "certificates").exists())
+        self.assertEqual({p.stem for p in (self.state / "credentials").glob("*.password")},
+                         {"pricing-cache", "redis-monitor", "redis-admin"})
+        self.assertFalse((self.state / "ide/inventory").exists())
+        # Invalid Kafka state must not prevent Redis initialization or verification.
+        write(self.state / "certificates/ca/cert.pem", "invalid unrelated Kafka certificate\n")
+        before = self.sources()
+        self.command("init")
+        self.command("verify")
+        self.assertEqual(before, self.sources())
+
+    def test_kafka_can_initialize_first_without_redis_and_preserves_its_state(self):
+        path = self.state.parent / "kafka-first"
+        env = {**self.env, "INFRASTRUCTURE_STATE_DIR": str(path)}
+        self.command("init", dependency="kafka", env=env)
+        self.assertFalse((path / "redis").exists())
+        self.assertFalse((path / "ide/pricing").exists())
+        self.assertFalse((path / "credentials/pricing-cache.password").exists())
+        before = {str(p.relative_to(path)): p.read_bytes() for p in path.rglob("*") if p.is_file()}
+        self.command("init", env=env)
+        self.command("verify", dependency="kafka", env=env)
+        self.assertTrue(all((path / name).read_bytes() == value for name, value in before.items()))
+
     def test_reservation_blocks_rotation_and_missing_source_recreation(self):
         with patch.dict(os.environ, self.env):
             state = State()
@@ -35,7 +61,8 @@ class RedisStateTests(Fixture, unittest.TestCase):
         password.write_bytes(saved)
         password.chmod(0o600)
         self.command("init")
-        self.command("rotate-credential", "kafka-monitor", "--local-only")
+        self.command("init", dependency="kafka")
+        self.command("rotate-credential", "kafka-monitor", "--local-only", dependency="kafka")
 
     def test_redis_files_contain_only_authentication_configuration(self):
         self.assertEqual({p.name for p in (self.state / "ide/pricing").iterdir()},
@@ -74,6 +101,8 @@ class RedisStateTests(Fixture, unittest.TestCase):
 
 @unittest.skipUnless(os.environ.get("INFRASTRUCTURE_CONTAINER_TESTS") == "1", "Enable real Redis acceptance")
 class RedisAcceptanceTests(Fixture, unittest.TestCase):
+    dependencies = ("redis",)
+
     def test_real_users_permissions_exporter_and_reapplication(self):
         def unused_port():
             with socket.socket() as listener:
@@ -97,9 +126,9 @@ class RedisAcceptanceTests(Fixture, unittest.TestCase):
 
         self.addCleanup(lambda: compose("down", "--volumes", "--remove-orphans", check=False))
         before = self.sources()
-        self.command("policy", "apply", "redis")
-        self.command("policy", "plan", "redis")
-        self.command("redis", "verify")
+        self.command("policy", "apply")
+        self.command("policy", "plan")
+        self.command("policy", "verify")
         compose("up", "--detach", "--no-deps", "rentflow-redis-exporter")
         host, port = "127.0.0.1", int(self.env["REDIS_PORT"])
         passwords = {name: (self.state / "credentials" / (name + ".password")).read_text().strip()
@@ -158,8 +187,8 @@ class RedisAcceptanceTests(Fixture, unittest.TestCase):
             self.assertEqual(len(admin.command("ACL", "LOG")), 0, "Exporter attempted commands outside its policy")
         self.command("rotate-credential", "redis-monitor", "--local-only", code=1)
         compose("stop", "rentflow-redis-exporter")
-        self.command("policy", "apply", "redis")
-        self.command("redis", "verify")
+        self.command("policy", "apply")
+        self.command("policy", "verify")
         self.assertEqual(before, self.sources())
         with RedisClient(host, port) as anonymous:
             denied(anonymous, "PING", code="NOAUTH")

@@ -34,8 +34,8 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
-./scripts/local-dev.sh init
-./scripts/local-dev.sh redis prepare
+./scripts/local-redis.sh init
+./scripts/local-redis.sh prepare
 python3 scripts/security/smoke.py
 if [[ "${1:-}" == --inventory ]]; then
     python3 scripts/security/inventory_smoke.py

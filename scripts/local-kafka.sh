@@ -27,6 +27,15 @@ usage() {
 Usage: ${0} <command>
 
 Commands:
+  init           Prepare Kafka credentials, development CA/certificate and staged client files.
+  recipients apply [name]
+                 Refresh all Kafka recipients or just inventory, reservation, kafka-monitor or kafka.
+  certificates issue|renew
+                 Issue or explicitly renew Kafka's development server certificate.
+  verify [--containers]
+                 Check private Kafka files; optionally verify recipient container mounts.
+  rotate-credential <identity> --local-only
+                 Rotate an unprovisioned Kafka source credential only.
   start          Start Kafka and wait until it is healthy.
   stop           Stop Kafka while preserving its data volume.
   status         Show the Kafka container status.
@@ -35,6 +44,8 @@ Commands:
   reset [--force]
                  Delete the local Kafka volume and start a fresh broker.
   help           Show this help.
+
+Kafka authentication/ACL/TLS activation and policy commands belong to a later increment.
 EOF
 }
 
@@ -79,13 +90,25 @@ kafka_data_volume() {
     printf '%s\n' "$volume_name"
 }
 
-command -v docker >/dev/null 2>&1 || fail "docker is required"
-docker compose version >/dev/null 2>&1 || fail "Docker Compose is required"
-
 readonly COMMAND="${1:-help}"
 if (($# > 0)); then
     shift
 fi
+
+case "$COMMAND" in
+    init | recipients | certificates | verify | rotate-credential | policy)
+        command -v python3 >/dev/null 2>&1 || fail "python3 is required for Kafka setup"
+        exec python3 "${SCRIPT_DIR}/infrastructure/manage.py" kafka "$COMMAND" "$@"
+        ;;
+    help | --help | -h)
+        require_no_arguments "$COMMAND" "$@"
+        usage
+        exit 0
+        ;;
+esac
+
+command -v docker >/dev/null 2>&1 || fail "docker is required"
+docker compose version >/dev/null 2>&1 || fail "Docker Compose is required"
 
 case "$COMMAND" in
     start)

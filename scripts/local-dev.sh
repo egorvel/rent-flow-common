@@ -24,30 +24,19 @@ usage() {
 Usage: ${0} <command>
 
 Commands:
-  init           Prepare private infrastructure credentials, CA and staged client files.
-  recipients apply [name]
-                 Deliver read-only recipient files; optional name selects one recipient.
-  certificates issue|renew kafka
-                 Issue or explicitly renew Kafka's development server certificate.
-  redis prepare  Prepare Redis ACL, health, exporter and Pricing credential mounts.
-  redis verify   Verify authentication and loaded Redis ACLs.
-  redis <identity> <command> [arguments]
-                 Run a Redis command with a private-file credential.
-  policy plan|apply [redis]
-                 Report/apply Redis policy; apply recreates Redis and running callers.
-  rotate-credential <identity> --local-only
-                 Explicitly rotate an unprovisioned Phase 0 source credential.
-  verify [--containers]
-                 Check private state; optionally verify isolated container delivery.
   start          Start PostgreSQL, Kafka, Redis and Keycloak; wait until healthy.
   stop           Stop local infrastructure while preserving database and Kafka volumes.
   status         Show local infrastructure container status.
   logs           Follow the last 100 log lines per infrastructure container.
   help           Show this help.
 
-Before the first start, provision Keycloak explicitly:
+Before the first start, provision security with the dependency scripts:
   ${SCRIPT_DIR}/local-keycloak.sh init
   ${SCRIPT_DIR}/local-keycloak.sh bootstrap
+  ${SCRIPT_DIR}/local-redis.sh init
+  ${SCRIPT_DIR}/local-redis.sh policy apply
+
+Kafka security preparation: ${SCRIPT_DIR}/local-kafka.sh help
 
 Run Inventory, Pricing and Reservation separately in your IDE or shell.
 EOF
@@ -58,12 +47,6 @@ if (($# > 0)); then
     shift
 fi
 
-case "$COMMAND" in
-    init | recipients | certificates | policy | rotate-credential | verify | redis)
-        command -v python3 >/dev/null 2>&1 || fail "python3 is required for infrastructure setup"
-        exec python3 "${SCRIPT_DIR}/infrastructure/manage.py" "$COMMAND" "$@"
-        ;;
-esac
 (($# == 0)) || fail "${COMMAND} does not accept arguments"
 
 case "$COMMAND" in
@@ -84,13 +67,10 @@ docker compose version >/dev/null 2>&1 || fail "Docker Compose is required"
 
 case "$COMMAND" in
     start)
-        command -v python3 >/dev/null 2>&1 || fail "python3 is required for Keycloak management"
-        python3 "${SCRIPT_DIR}/infrastructure/manage.py" redis status
-        # Preserve Keycloak's explicit bootstrap and policy-drift checks. Check identity
-        # first so incomplete setup does not start the other infrastructure services.
         "${SCRIPT_DIR}/local-keycloak.sh" start
-        printf '%s\n' "Starting PostgreSQL, Kafka and Redis"
-        compose up --detach --wait rentflow-postgres rentflow-kafka rentflow-redis
+        "${SCRIPT_DIR}/local-redis.sh" start
+        "${SCRIPT_DIR}/local-postgres.sh" start
+        "${SCRIPT_DIR}/local-kafka.sh" start
         printf '%s\n' "Local development infrastructure is ready"
         ;;
     stop)

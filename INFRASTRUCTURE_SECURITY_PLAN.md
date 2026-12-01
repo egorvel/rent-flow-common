@@ -52,7 +52,7 @@ dependency-specific increments.
 
 | Decision | Agreed approach |
 | --- | --- |
-| Command interface | Extend `scripts/local-dev.sh` with explicit setup operations backed by Common-owned infrastructure modules; retain dependency-specific operations where needed. |
+| Command interface | Keep `scripts/local-dev.sh` limited to whole-stack start/stop/status/logs. Redis setup/policy/delivery/inspection belongs to `scripts/local-redis.sh`; Kafka setup/certificates and future policy/provisioning belong to `scripts/local-kafka.sh`. Keycloak remains in `scripts/local-keycloak.sh`. Shared Python modules are internal implementation. |
 | Private state | Use ignored `.secrets/infrastructure/`, separate from Keycloak's `.secrets/security/`, with an explicit state-directory override for isolated tests and alternate local installations. |
 | Development CA | Use one development CA per local infrastructure state for Kafka server certificates and private keys. Redis uses no certificates. |
 | Certificate names | Cover Kafka's `rentflow-kafka` and `localhost`; include an IP SAN for `127.0.0.1` when IP-based connections are supported. |
@@ -61,8 +61,8 @@ dependency-specific increments.
 - Separate initialization, explicit policy application, recipient delivery and rotation operations.
   Initialization creates missing private state; delivery refreshes selected recipient files without
   rotating source credentials. Ordinary startup must not rotate credentials or implicitly apply
-  policy changes. Exact command syntax remains to be finalized; these are proposed interfaces,
-  not commands already available today. Live Redis and Kafka policy enforcement belongs to
+  policy changes. Each dependency script selects its own scope; policy commands take no
+  additional Redis/Kafka target argument. Live Redis and Kafka policy enforcement belongs to
   increments 2 and 3 respectively.
 - Generate missing credentials once in ignored private files. Repeated initialization preserves
   existing values and the CA identity; rotation is explicit. Keep Kafka/Redis credentials separate
@@ -93,10 +93,15 @@ dependency-specific increments.
   private key stays with provisioning tooling. Service-side configuration support is delivered
   through the later service-scoped requests.
 
-**Implemented interface:** `local-dev.sh init`, `recipients apply [name]`, `verify [--containers]`,
-`certificates issue|renew kafka`, `policy plan|apply [redis]`, and
-`rotate-credential <identity> --local-only` for unprovisioned Phase 0 source credentials. Private
-state uses `INFRASTRUCTURE_STATE_DIR` from the shell or `.env`. The development CA lasts 3650 days;
+**Implemented interface:** both `local-redis.sh` and `local-kafka.sh` expose `init`,
+`recipients apply [name]`, `verify [--containers]` and
+`rotate-credential <identity> --local-only` for their own unprovisioned source credentials.
+`local-redis.sh` also exposes `prepare`, `policy plan|apply|verify` and `cli <identity> <command>`.
+`local-kafka.sh certificates issue|renew` manages the Kafka leaf certificate; Kafka policy
+enforcement remains for increment 3. Redis initialization creates only Redis credentials/files;
+Kafka initialization owns its credentials, CA/certificate and staged client files. They reuse
+existing shared state without requiring the other dependency's setup. Private state uses
+`INFRASTRUCTURE_STATE_DIR` from the shell or `.env`. The development CA lasts 3650 days;
 Kafka server certificates last 90 days, with expiry warnings within 30 days. See the
 [implementation contract and acceptance](SECURITY_SPEC.md#18-infrastructure-phase-0--2026-11-26)
 for staged property files, delivery, rotation limits and recovery.
@@ -266,8 +271,8 @@ the full increment is not complete. See the
 
 **Implemented policy and interface:** [security/redis/policy.json](security/redis/policy.json) defines
 the explicit runtime, monitor and maintenance allowlists, validated with the current Pricing image
-and pinned exporter. `policy plan|apply [redis]`, `redis prepare|status|verify` and
-`redis <identity> <command> [arguments]` use protected source files; passwords never appear in
+and pinned exporter. `local-redis.sh policy plan|apply|verify`, `prepare`, `verify [--containers]`
+and `cli <identity> <command> [arguments]` use protected source files; passwords never appear in
 command arguments. Active Pricing delivery contains only `spring.data.redis.username/password`.
 Policy application recreates Redis and already-running affected callers;
 ordinary startup never applies pending changes.
@@ -284,6 +289,11 @@ References: [Redis ACLs](https://redis.io/docs/latest/operate/oss_and_stack/mana
 ## 3. Introduce Kafka identities, ACLs and TLS
 
 **Order: Common preparation → Inventory → Reservation → Common enforcement.**
+
+**Command ownership:** extend `scripts/local-kafka.sh` with Kafka policy plan/apply, identity/ACL
+and topic provisioning, secured inspection and later coordinated rotation. It already owns Kafka
+management and Phase 0 preparation/certificate operations. Do not add setup/policy commands or an
+optional `kafka` target to `local-dev.sh`; that script remains whole-stack lifecycle orchestration.
 
 ### Common preparation
 

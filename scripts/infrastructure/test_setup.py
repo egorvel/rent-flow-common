@@ -16,7 +16,7 @@ import unittest
 
 from state import IDENTITIES, ROOT
 
-WRAPPER = ROOT / "scripts/local-dev.sh"
+WRAPPERS = {name: ROOT / ("scripts/local-" + name + ".sh") for name in ("redis", "kafka")}
 
 
 def digest(path):
@@ -24,16 +24,19 @@ def digest(path):
 
 
 class Fixture:
+    dependencies = ("redis", "kafka")
+
     @classmethod
     def setUpClass(cls):
         cls.baseline = tempfile.TemporaryDirectory(prefix="rentflow-infra-baseline-")
         cls.project = "rentflow-infra-test-" + secrets.token_hex(6)
         cls.base_path = Path(cls.baseline.name) / "state"
-        result = subprocess.run([str(WRAPPER), "init"], capture_output=True, text=True,
-            env={**os.environ, "INFRASTRUCTURE_STATE_DIR": str(cls.base_path), "COMPOSE_PROJECT_NAME": cls.project})
-        if result.returncode:
-            cls.baseline.cleanup()
-            raise RuntimeError("Isolated baseline initialization failed: " + result.stderr)
+        for dependency in cls.dependencies:
+            result = subprocess.run([str(WRAPPERS[dependency]), "init"], capture_output=True, text=True,
+                env={**os.environ, "INFRASTRUCTURE_STATE_DIR": str(cls.base_path), "COMPOSE_PROJECT_NAME": cls.project})
+            if result.returncode:
+                cls.baseline.cleanup()
+                raise RuntimeError("Isolated baseline initialization failed: " + result.stderr)
 
     @classmethod
     def tearDownClass(cls):
@@ -46,10 +49,11 @@ class Fixture:
         shutil.copytree(self.base_path, self.state)
         self.env = {**os.environ, "INFRASTRUCTURE_STATE_DIR": str(self.state), "COMPOSE_PROJECT_NAME": self.project}
         # Host file paths are deliberately absolute; rerender after relocating a fixture.
-        self.command("init")
+        for dependency in self.dependencies:
+            self.command("init", dependency=dependency)
 
-    def command(self, *args, code=0, env=None):
-        result = subprocess.run([str(WRAPPER), *args], env=env or self.env, capture_output=True, text=True)
+    def command(self, *args, dependency="redis", code=0, env=None):
+        result = subprocess.run([str(WRAPPERS[dependency]), *args], env=env or self.env, capture_output=True, text=True)
         output = result.stdout + result.stderr
         passwords = [p.read_text().strip() for p in (self.state / "credentials").glob("*.password")
                      if not p.is_symlink()]
@@ -69,8 +73,9 @@ class SetupTests(Fixture, unittest.TestCase):
         self.assertEqual(len(passwords), len(IDENTITIES))
         self.assertEqual(len(set(passwords)), len(IDENTITIES))
         before = self.sources()
-        self.command("init")
-        self.command("verify")
+        for dependency in self.dependencies:
+            self.command("init", dependency=dependency)
+            self.command("verify", dependency=dependency)
         self.assertEqual(before, self.sources())
         for path in self.state.rglob("*"):
             self.assertEqual(path.stat().st_mode & 0o777, 0o700 if path.is_dir() else 0o600)
@@ -81,6 +86,7 @@ class SetupTests(Fixture, unittest.TestCase):
         shutil.rmtree(self.state / "ide")
         before = self.sources()
         self.command("init")
+        self.command("init", dependency="kafka")
         after = self.sources()
         self.assertTrue(missing.exists())
         self.assertTrue(all(after[key] == value for key, value in before.items()))
@@ -90,7 +96,7 @@ class SetupTests(Fixture, unittest.TestCase):
         key = self.state / "certificates/ca/key.pem"
         key.unlink()
         before = self.sources()
-        self.command("init", code=1)
+        self.command("init", dependency="kafka", code=1)
         self.assertEqual(before, self.sources())
         self.assertFalse(key.exists())
 
@@ -98,24 +104,24 @@ class SetupTests(Fixture, unittest.TestCase):
         ca = self.state / "certificates/ca"
         shutil.rmtree(ca)
         before = self.sources()
-        self.assertIn("CA is missing", self.command("init", code=1))
-        self.command("verify", code=1)
+        self.assertIn("CA is missing", self.command("init", dependency="kafka", code=1))
+        self.command("verify", dependency="kafka", code=1)
         self.assertFalse(ca.exists())
         self.assertEqual(before, self.sources())
         (self.state / "certificates/ca.sha256").unlink()
         before = self.sources()
-        self.assertIn("CA is missing", self.command("init", code=1))
+        self.assertIn("CA is missing", self.command("init", dependency="kafka", code=1))
         self.assertFalse(ca.exists())
         self.assertEqual(before, self.sources())
 
     def test_valid_but_replaced_ca_identity_is_rejected(self):
         another = Path(self.temporary.name) / "another"
-        self.command("init", env={**self.env, "INFRASTRUCTURE_STATE_DIR": str(another)})
+        self.command("init", dependency="kafka", env={**self.env, "INFRASTRUCTURE_STATE_DIR": str(another)})
         for name in ("cert.pem", "key.pem"):
             shutil.copyfile(another / "certificates/ca" / name, self.state / "certificates/ca" / name)
         before = self.sources()
-        self.assertIn("CA identity differs", self.command("init", code=1))
-        self.command("verify", code=1)
+        self.assertIn("CA identity differs", self.command("init", dependency="kafka", code=1))
+        self.command("verify", dependency="kafka", code=1)
         self.assertEqual(before, self.sources())
 
     def test_mismatched_ca_is_rejected_without_replacement(self):
@@ -124,7 +130,7 @@ class SetupTests(Fixture, unittest.TestCase):
         current = server / (server / "current").read_text().strip()
         cert.write_bytes((current / "cert.pem").read_bytes())
         before = self.sources()
-        output = self.command("init", code=1)
+        output = self.command("init", dependency="kafka", code=1)
         self.assertIn("mismatch", output)
         self.assertEqual(before, self.sources())
 
@@ -132,7 +138,7 @@ class SetupTests(Fixture, unittest.TestCase):
         pending = self.state / "certificates/.ca.pending"
         pending.mkdir(mode=0o700)
         before = self.sources()
-        self.assertIn("Interrupted CA", self.command("init", code=1))
+        self.assertIn("Interrupted CA", self.command("init", dependency="kafka", code=1))
         self.assertEqual(before, self.sources())
 
     def test_insecure_permissions_empty_secret_and_symlinks_fail(self):
@@ -195,15 +201,20 @@ class SetupTests(Fixture, unittest.TestCase):
             replacement.chmod(0o600)
             replacement.replace(cert)
             before = self.sources()
-            self.assertIn(diagnostic, self.command("init", code=code))
+            self.assertIn(diagnostic, self.command("init", dependency="kafka", code=code))
             self.assertEqual(before, self.sources())
 
-    def test_no_kafka_policy_or_redis_certificate_support(self):
+    def test_setup_commands_are_scoped_to_their_dependency(self):
         before = self.sources()
-        self.command("policy", "plan", "redis", code=2)
-        self.assertIn("Only Redis policy", self.command("policy", "apply", "kafka", code=1))
-        self.assertIn("Only Kafka server certificates", self.command("certificates", "issue", "redis", code=1))
-        self.assertIn("Only Kafka server certificates", self.command("certificates", "renew", "redis", code=1))
+        self.command("policy", "plan", code=2)
+        self.assertIn("later increment", self.command("policy", "apply", dependency="kafka", code=1))
+        self.command("policy", "apply", "redis", code=1)
+        self.command("certificates", "issue", code=1)
+        self.command("certificates", "issue", "redis", dependency="kafka", code=1)
+        self.command("rotate-credential", "kafka-monitor", "--local-only", code=1)
+        self.command("rotate-credential", "pricing-cache", "--local-only", dependency="kafka", code=1)
+        self.command("recipients", "apply", "inventory", code=1)
+        self.command("recipients", "apply", "pricing", dependency="kafka", code=1)
         self.assertEqual(before, self.sources())
         self.assertFalse((self.state / "certificates/redis").exists())
 
@@ -218,13 +229,13 @@ class SetupTests(Fixture, unittest.TestCase):
 
     def test_issue_preserves_and_renew_explicitly_replaces_only_leaf(self):
         before = self.sources()
-        self.command("certificates", "issue", "kafka")
+        self.command("certificates", "issue", dependency="kafka")
         self.assertEqual(before, self.sources())
-        self.command("certificates", "renew", "kafka")
+        self.command("certificates", "renew", dependency="kafka")
         after = self.sources()
         self.assertNotEqual(before["certificates/kafka/current"], after["certificates/kafka/current"])
         self.assertTrue(all(value == after[key] for key, value in before.items() if key != "certificates/kafka/current"))
-        self.command("verify")
+        self.command("verify", dependency="kafka")
 
     def test_client_files_are_scoped_and_trust_checks_enabled(self):
         credentials = {identity: (self.state / "credentials" / (identity + ".password")).read_text().strip()
@@ -289,10 +300,11 @@ class SetupTests(Fixture, unittest.TestCase):
 class ContainerTests(Fixture, unittest.TestCase):
     def test_container_delivery(self):
         before = self.sources()
-        self.command("recipients", "apply")
-        self.command("verify", "--containers")
-        self.command("recipients", "apply", "inventory")
-        self.command("verify", "--containers")
+        for dependency in self.dependencies:
+            self.command("recipients", "apply", dependency=dependency)
+            self.command("verify", "--containers", dependency=dependency)
+        self.command("recipients", "apply", "inventory", dependency="kafka")
+        self.command("verify", "--containers", dependency="kafka")
         self.assertEqual(before, self.sources())
         inventories = [json.loads(p.read_text()) for p in (self.state / "runtime").glob("*/delivery.json")]
         self.assertEqual(len(inventories), 7)
