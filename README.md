@@ -16,15 +16,19 @@ Add to your hosts file:
 127.0.0.1 auth.rentflow.test
 ```
 
-Provision once, then start dependencies:
+Run this once for a fresh local stack.
 
 ```bash
 ./scripts/local-keycloak.sh init
 ./scripts/local-keycloak.sh bootstrap
 ./scripts/local-redis.sh init
 ./scripts/local-redis.sh policy apply
-./scripts/local-dev.sh start
+./scripts/local-kafka.sh init
+./scripts/local-kafka.sh policy apply
+./scripts/local-postgres.sh start
 ```
+
+For daily startup, run `./scripts/local-dev.sh start`.
 
 For development users (`customer-a`, `customer-b`, `staff`):
 
@@ -35,14 +39,11 @@ For development users (`customer-a`, `customer-b`, `staff`):
 Private state lives in ignored `.secrets/security/` and `.secrets/infrastructure/`.
 Set `INFRASTRUCTURE_STATE_DIR` in `.env` or the shell to use another infrastructure directory.
 Each dependency script owns its setup. `local-dev.sh` only manages the shared stack.
-Use `./scripts/local-kafka.sh init` for staged Kafka security files and certificates.
-For Inventory or Reservation security testing, use the
-[isolated secured Kafka fixture](SECURITY_SPEC.md#21-secured-kafka-fixture).
 
 | Dependency | Host address | Compose address |
 | --- | --- | --- |
 | PostgreSQL | `localhost:5432/rentflow` | `rentflow-postgres:5432/rentflow` |
-| Kafka | `localhost:9092` | `rentflow-kafka:19092` |
+| Kafka (SCRAM over TLS) | `localhost:9092` | `rentflow-kafka:19092` |
 | Redis | `localhost:6379` | `rentflow-redis:6379` |
 | Keycloak | `auth.rentflow.test:8180` | `auth.rentflow.test:8180` |
 
@@ -53,6 +54,9 @@ Keycloak issuer: `http://auth.rentflow.test:8180/realms/rentflow-local`.
 Before upgrading an existing Reservation database, read its
 [migration instructions](../rent-flow-reservation/.specs/security/design.md#52-consolidated-migration-and-scoped-maintenance):
 V6 clears development reservations, replay records and outbox rows.
+
+For an existing Kafka setup, stop the Kafka clients and follow the
+[retained-volume upgrade](SECURITY_SPEC.md#upgrade-an-existing-local-broker).
 
 ## Run applications
 
@@ -83,7 +87,10 @@ For Pricing and Reservation, set `INVENTORY_BASE_URL=http://localhost:8080` and 
 
 For Pricing, also copy or symlink `spring.data.redis.username` and `spring.data.redis.password`
 from Common's `.secrets/infrastructure/ide/pricing/`. Keep credential files private.
-Do not import the staged Kafka properties.
+
+Set `INVENTORY_KAFKA_CONFIG_DIR` and `RESERVATION_KAFKA_CONFIG_DIR` in their respective IDE
+configs to the absolute paths of `ide/inventory` and `ide/reservation` under Common's
+infrastructure state directory. Set `KAFKA_BOOTSTRAP_SERVERS` if you changed `KAFKA_PORT`.
 
 ## Manage infrastructure
 
@@ -91,7 +98,8 @@ Do not import the staged Kafka properties.
 | --- | --- |
 | `./scripts/local-dev.sh start\|stop\|status\|logs` | Manage dependencies; stop preserves data |
 | `./scripts/local-postgres.sh help` | PostgreSQL commands |
-| `./scripts/local-kafka.sh help` | Kafka management, security preparation and certificates |
+| `./scripts/local-kafka.sh policy plan\|apply` | Inspect or apply Kafka users, ACLs and topics |
+| `./scripts/local-kafka.sh topics` | List Kafka topics using the monitor identity |
 | `./scripts/local-keycloak.sh help` | Identity management and browser verification |
 | `./scripts/local-redis.sh help` | Redis setup, ACLs, credentials and inspection |
 
@@ -117,7 +125,7 @@ Redis requires authentication and uses plaintext TCP. Inspect or apply its polic
 ./scripts/local-redis.sh cli redis-monitor PING
 ```
 
-Both `policy plan` commands exit with `2` for pending changes; startup does not apply them.
+`policy plan` exits with `2` when changes are pending. Apply policy explicitly before startup.
 Redis policy application recreates Redis and already-running Pricing/Redis exporter containers.
 For other Redis commands, use `./scripts/local-redis.sh cli <identity> <command> [arguments]`;
 credentials are read from private files. Restore missing reserved credentials from backup.
@@ -158,6 +166,7 @@ Smoke tests require Linux host networking, Docker Compose, Python 3, `curl` and 
 | `./scripts/security-smoke-test.sh --pricing` | Identity, Inventory and Pricing checks |
 | `INFRASTRUCTURE_CONTAINER_TESTS=1 python3 scripts/infrastructure/test_setup.py -v` | Private state, certificates and container credential delivery |
 | `INFRASTRUCTURE_CONTAINER_TESTS=1 python3 scripts/infrastructure/test_redis.py -v` | Redis authentication, ACLs and exporter |
+| `INFRASTRUCTURE_CONTAINER_TESTS=1 python3 scripts/infrastructure/test_kafka.py -v` | Kafka TLS, ACLs, exporter and retained-volume migration |
 | `python3 scripts/observability-smoke-test.py --ready-only` | Running observability stack readiness |
 
 Smoke suites use disposable projects and clean up their resources. Keep their default ports free:

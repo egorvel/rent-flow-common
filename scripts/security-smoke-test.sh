@@ -37,6 +37,10 @@ trap 'exit 143' TERM
 ./scripts/local-redis.sh init
 ./scripts/local-redis.sh prepare
 python3 scripts/security/smoke.py
+if [[ $# == 1 ]]; then
+    ./scripts/local-kafka.sh init
+    ./scripts/local-kafka.sh policy apply
+fi
 if [[ "${1:-}" == --inventory ]]; then
     python3 scripts/security/inventory_smoke.py
 elif [[ "${1:-}" == --pricing ]]; then

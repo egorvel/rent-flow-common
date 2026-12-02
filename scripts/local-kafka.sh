@@ -27,7 +27,7 @@ usage() {
 Usage: ${0} <command>
 
 Commands:
-  init           Prepare Kafka credentials, development CA/certificate and staged client files.
+  init           Prepare Kafka credentials, development certificates and client files.
   recipients apply [name]
                  Refresh all Kafka recipients or just inventory, reservation, kafka-monitor or kafka.
   certificates issue|renew
@@ -37,19 +37,17 @@ Commands:
   rotate-credential <identity> --local-only
                  Rotate an unprovisioned Kafka source credential only.
   policy plan|apply
-                 Inspect or apply policy in an explicitly isolated Kafka fixture project.
-  fixture topics|logs|down
-                 Inspect or stop the secured fixture. Down retains Kafka storage.
-  start          Start Kafka and wait until it is healthy.
+                 Inspect or apply policy for the selected Compose project.
+  start          Start a provisioned Kafka broker and wait until it is healthy.
   stop           Stop Kafka while preserving its data volume.
   status         Show the Kafka container status.
   logs           Follow the Kafka container logs.
   topics         List topics in the local Kafka cluster.
   reset [--force]
-                 Delete the local Kafka volume and start a fresh broker.
+                 Delete the local Kafka volume. Run policy apply to provision a fresh broker.
   help           Show this help.
 
-Normal stack Kafka security activation follows the application handoffs.
+First-time setup and retained-volume cutover: run init and then policy apply.
 EOF
 }
 
@@ -100,7 +98,7 @@ if (($# > 0)); then
 fi
 
 case "$COMMAND" in
-    init | recipients | certificates | verify | rotate-credential | policy | fixture)
+    init | recipients | certificates | verify | rotate-credential | policy | start | topics)
         command -v python3 >/dev/null 2>&1 || fail "python3 is required for Kafka setup"
         exec python3 "${SCRIPT_DIR}/infrastructure/manage.py" kafka "$COMMAND" "$@"
         ;;
@@ -114,17 +112,7 @@ esac
 command -v docker >/dev/null 2>&1 || fail "docker is required"
 docker compose version >/dev/null 2>&1 || fail "Docker Compose is required"
 
-if [[ "${COMMAND}" =~ ^(start|reset|topics)$ ]] &&
-   [[ "${COMPOSE_PROJECT_NAME:-}" == rentflow-kafka-fixture-* ]]; then
-    fail "Use policy apply or fixture topics for an isolated secured Kafka project"
-fi
-
 case "$COMMAND" in
-    start)
-        require_no_arguments "$COMMAND" "$@"
-        info "Starting Kafka"
-        compose up --detach --wait rentflow-kafka
-        ;;
     stop)
         require_no_arguments "$COMMAND" "$@"
         info "Stopping Kafka and preserving its topics and messages"
@@ -138,13 +126,6 @@ case "$COMMAND" in
         require_no_arguments "$COMMAND" "$@"
         compose logs --follow rentflow-kafka
         ;;
-    topics)
-        require_no_arguments "$COMMAND" "$@"
-        compose exec --no-TTY rentflow-kafka \
-            /opt/kafka/bin/kafka-topics.sh \
-            --bootstrap-server localhost:19092 \
-            --list
-        ;;
     reset)
         volume_name=""
         (($# <= 1)) || fail "reset accepts only the optional --force flag"
@@ -153,8 +134,7 @@ case "$COMMAND" in
         info "Deleting the Kafka container and data volume"
         compose rm --stop --force rentflow-kafka >/dev/null
         docker volume rm "$volume_name" >/dev/null
-        info "Starting fresh Kafka"
-        compose up --detach --wait rentflow-kafka
+        info "Kafka volume deleted. Run local-kafka.sh policy apply to provision fresh storage."
         ;;
     help | --help | -h)
         require_no_arguments "$COMMAND" "$@"

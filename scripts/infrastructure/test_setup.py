@@ -207,8 +207,8 @@ class SetupTests(Fixture, unittest.TestCase):
     def test_setup_commands_are_scoped_to_their_dependency(self):
         before = self.sources()
         self.command("policy", "plan", code=2)
-        self.assertIn("explicit absolute INFRASTRUCTURE_STATE_DIR",
-                      self.command("policy", "apply", dependency="kafka", code=1))
+        self.assertIn("Kafka policy is pending", self.command("start", dependency="kafka", code=1))
+        self.command("policy", "apply", "kafka", dependency="kafka", code=1)
         self.command("policy", "apply", "redis", code=1)
         self.command("certificates", "issue", code=1)
         self.command("certificates", "issue", "redis", dependency="kafka", code=1)
@@ -252,7 +252,8 @@ class SetupTests(Fixture, unittest.TestCase):
             self.assertFalse(any("oauth2" in p.name for p in directory.iterdir()))
             if application != "pricing":
                 self.assertEqual((directory / "spring.kafka.properties.ssl.endpoint.identification.algorithm").read_text().strip(), "https")
-                self.assertFalse((directory / "spring.kafka.properties.sasl.mechanism").exists())
+                self.assertEqual((directory / "spring.kafka.properties.sasl.mechanism").read_text().strip(), "SCRAM-SHA-512")
+                self.assertEqual((directory / "spring.kafka.properties.security.protocol").read_text().strip(), "SASL_SSL")
 
     def test_real_tls_trust_and_hostname_verification(self):
         server_path = self.state / "certificates/kafka"

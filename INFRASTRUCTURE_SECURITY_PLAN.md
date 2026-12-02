@@ -2,9 +2,9 @@
 
 Status: Common increments 0 and 1 implemented. Increment 2 Common preparation and early Redis
 enforcement are implemented; Pricing-owned validation, standalone configuration and service tests
-remain outstanding. Increment 3 Common preparation is implemented in an isolated Kafka fixture.
-Inventory and Reservation adoption and normal-stack enforcement are pending. Increment 4 remains
-proposed. Implementation uses separate Common, Pricing, Inventory and Reservation requests.
+remain outstanding. Increment 3 is implemented across Common, Inventory and Reservation. Normal
+Compose and IDE runs use secured Kafka, and acceptance runs use that configuration in disposable
+projects. Increment 4 remains proposed.
 
 Implement service identities and permissions for Redis/Kafka, and encrypted Kafka connections during local development,
 then carry the same security model into production with different credentials, certificates
@@ -31,7 +31,7 @@ Kafka TLS remains in scope.
 | 0. Shared setup | Common | Repeatable private credential/certificate generation and delivery |
 | 1. Network restrictions | Common | Required connections work; unrelated containers cannot reach Redis/Kafka |
 | 2. Redis users and ACLs | Common preparation + requested early enforcement → Pricing follow-up | Cache works with restricted credentials; unauthorized operations fail |
-| 3. Kafka identities, ACLs and TLS | Common preparation → Inventory → Reservation → Common enforcement | Real secured publication, consumption, DLT and recovery work |
+| 3. Kafka identities, ACLs and TLS | Common preparation → Inventory → Reservation → coordinated Common enforcement and cleanup | Normal stack uses secured Kafka for publication, consumption, DLT and recovery |
 | 4. Lifecycle and integrated verification | Common tooling → affected services → integrated checks | Credential rotation/recovery, Kafka certificate renewal and complete stack acceptance |
 
 Common preparation creates configuration, tooling and isolated fixtures. Enable a dependency's
@@ -290,8 +290,9 @@ References: [Redis ACLs](https://redis.io/docs/latest/operate/oss_and_stack/mana
 
 **Order: Common preparation → Inventory → Reservation → Common enforcement.**
 
-Common preparation provides the [isolated secured Kafka fixture](SECURITY_SPEC.md#21-secured-kafka-fixture).
-Inventory and Reservation client adoption precedes enforcement in the normal Compose stack.
+Common preparation provided an isolated secured Kafka fixture. Inventory and Reservation validated
+their clients against it. Enforcement enables secured Kafka in the normal Compose stack and
+removes the temporary fixture setup in the same cutover.
 
 | Decision | Agreed approach |
 | --- | --- |
@@ -299,7 +300,7 @@ Inventory and Reservation client adoption precedes enforcement in the normal Com
 | Application authentication and transport | Use SCRAM-SHA-512 over TLS (`SASL_SSL`) for both host and container client listeners, retaining server trust and hostname verification. |
 | Internal Kafka identity | Use mutual TLS on the internal broker and controller listeners, with separate certificate principals and keys. The isolated fixture verifies this configuration and bootstrap on the pinned Kafka release. |
 | Administration | Use a dedicated provisioning identity held outside application/exporter containers. Establish the exact initial bootstrap and ongoing administration privileges explicitly; runtime identities receive no provisioning rights. |
-| Daily local behavior | After all callers and tools are ready, make secured Kafka the normal local configuration. Do not maintain a second normal plaintext setup or automatic unauthenticated fallback. Use isolated secured fixtures before cutover. |
+| Daily local behavior | Require secured Kafka for normal IDE and Compose runs. Use the regular secured Compose configuration in disposable projects for acceptance tests. |
 | Topic ownership | Provision topics explicitly through Common using service-owned topic contracts; remove local application-startup topic creation. Preserve current local partition, replication and retention settings. |
 | Production direction | Leave managed Kafka versus Kubernetes-operated Kafka open. Reuse application configuration, permission/topic contracts and test scenarios; expect deployment, secret delivery and broker provisioning to change. |
 
@@ -307,8 +308,8 @@ Inventory and Reservation client adoption precedes enforcement in the normal Com
 and topic provisioning, secured inspection and later coordinated rotation. It already owns Kafka
 management and Phase 0 preparation/certificate operations. Do not add setup/policy commands or an
 optional `kafka` target to `local-dev.sh`; that script remains whole-stack lifecycle orchestration.
-Policy commands take no dependency target. During preparation, they operate on explicitly selected
-fixture projects.
+Policy commands take no dependency target. At enforcement they manage Kafka for the selected
+Compose project, including the default local project and disposable test projects.
 
 ### Common preparation
 
@@ -376,19 +377,47 @@ permission to consume arbitrary groups. DLT inspection/replay uses an explicit o
 
 ### Common enforcement and acceptance
 
-- Enable the secured broker configuration and service recipients together. Update health checks,
-  `local-kafka.sh`, topic provisioning, exporters and all Kafka smoke commands for authentication
-  and CA trust. No unauthenticated client listener may bypass the completed policy.
+Deliver the broker switch, service configuration changes, tooling updates and fixture cleanup as
+one coordinated cutover across Common, Inventory and Reservation.
+
+- Move the proven broker and exporter settings into Common's normal `compose.yaml`. Require
+  SCRAM-SHA-512 over TLS with hostname verification on both client listeners, mutual TLS on the
+  broker/controller listeners, and deny-by-default ACLs. Keep the existing addresses, network
+  placement and volume. Disable broker topic auto-creation and use authenticated health and
+  inspection commands.
+- Keep setup explicit through `local-kafka.sh init` and `local-kafka.sh policy apply`. Reuse the
+  existing development CA and source credentials. For the existing local stack, stop the Kafka
+  clients, recreate the broker against its retained volume, bootstrap the provisioner using the
+  broker's internal TLS identity, then provision and verify the runtime users, ACLs and topics
+  before restarting the clients. Preserve the cluster ID, topic IDs, messages and consumer offsets.
+  Use `policy plan` to inspect missing declarations and drift. Make `policy apply` safe to rerun
+  and report incompatible topic settings or unexpected ACLs for review. Keep `local-dev.sh start`
+  as the daily lifecycle command. Check policy readiness before starting the applications and
+  give operators an actionable error if Kafka policy has yet to be applied.
+- Move Kafka authentication, trust and validation out of the temporary `kafka-secured` profile
+  into the regular Inventory and Reservation local configuration. Deliver each service's own
+  credential and CA files for Common Compose, IDE and supported standalone runs. Remove both
+  applications' local `NewTopic` declarations. Use the [Kafka policy](security/kafka/policy.json)
+  proven by the Spring clients for normal topic provisioning and runtime permissions. Preserve
+  the transactional outbox, producer idempotence and Inventory's retry and DLT behavior.
+- Remove Common's `security/kafka/fixture.compose.yaml`, the service repositories'
+  `compose.kafka-secured.yaml` overlays, and the fixture-specific commands, environment variables
+  and delivery paths. Migrate the secured tests to disposable projects using the regular Compose
+  configuration. Update the Common and service READMEs and security and service specs for first
+  setup, retained-volume cutover, daily startup, IDE and standalone runs, inspection and testing.
+- Update the combined and targeted smoke commands to authenticate with the appropriate identity.
+  Keep the synthetic persistence topic and its narrowly scoped test credentials and ACLs confined
+  to the disposable smoke project. The normal provisioner, application and exporter scopes
+  follow the declared policy.
 - Verify wrong/missing credentials, untrusted certificates and hostname mismatches fail.
   Verify valid identities cannot publish to an unrelated topic, join an unrelated consumer group,
   or perform unauthorized administration. Test that Inventory cannot impersonate the Reservation
   publisher on the cancellation topic.
-- Exercise actual cancellation → outbox → Kafka → Inventory release, expiry, duplicate suppression,
-  DLT delivery, broker restart/outage recovery, observability and retained-volume recreation.
-- Do not weaken application authorization, disable idempotence or widen ACLs to make tests pass.
-
-Use the [fixture policy](security/kafka/policy.json) as the starting ACL contract for both service
-handoffs. Confirm it with the real Spring Kafka clients before normal-stack enforcement.
+- Exercise fresh setup, migration of a disposable volume seeded with the pre-cutover broker,
+  cancellation → outbox → Kafka → Inventory release, expiry, duplicate suppression, DLT delivery,
+  broker restart/outage recovery and exporter metrics. Preserve existing HTTP/OIDC authorization
+  during verification. Run the required service Maven verification and require
+  `Combined container smoke verification passed` from Common's container smoke test.
 
 References: [Kafka SASL/SCRAM](https://kafka.apache.org/43/security/authentication-using-sasl/),
 [Kafka ACLs](https://kafka.apache.org/43/security/authorization-and-acls/),
@@ -417,8 +446,8 @@ References: [Kafka SASL/SCRAM](https://kafka.apache.org/43/security/authenticati
 ## Verification and delivery rules
 
 - Each modified Java repository runs its required full Maven verification lifecycle and applicable
-  container tests. Include positive and negative authentication/permission tests with real
-  Redis/Kafka fixtures, plus Kafka TLS tests; configuration-only assertions do not establish interoperability.
+  container tests. Verify authentication, permissions and Kafka TLS against real Redis and Kafka
+  instances in disposable projects.
 - Whenever Common's `compose.yaml` changes, run `./scripts/container-smoke-test.sh` from Common's
   root and require **`Combined container smoke verification passed`** before declaring completion.
 - Keep the existing HTTP/OIDC, cache, cancellation/expiry, persistence and observability checks.

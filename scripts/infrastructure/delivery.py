@@ -25,8 +25,8 @@ def jaas(state, identity):
 
 
 def kafka_properties(state, identity, ca_path):
-    # A fragment, not a runnable client configuration: protocol/mechanism await increment 3.
-    return {"sasl.jaas.config": jaas(state, identity), "ssl.truststore.type": "PEM\n",
+    return {"security.protocol": "SASL_SSL\n", "sasl.mechanism": "SCRAM-SHA-512\n",
+            "sasl.jaas.config": jaas(state, identity), "ssl.truststore.type": "PEM\n",
             "ssl.truststore.location": str(ca_path) + "\n", "ssl.endpoint.identification.algorithm": "https\n"}
 
 
@@ -51,16 +51,20 @@ def host_files(state, dependency):
         if dependency != "kafka" or owner != "kafka" or identity in ("kafka-broker", "kafka-controller"):
             continue
         properties = kafka_properties(state, identity, ca_path)
-        content = "# Phase 0 fragment; security.protocol and sasl.mechanism are intentionally unset.\n"
-        content += "".join(key + "=" + value for key, value in properties.items())
-        files["cli/" + identity + ".properties.fragment"] = content
+        content = "".join(key + "=" + value for key, value in properties.items())
+        files["cli/" + identity + ".properties"] = content + "default.api.timeout.ms=10000\nrequest.timeout.ms=5000\n"
     return files
 
 
 def prepare_host_files(state, dependency):
     if dependency == "kafka":
         for filename, content in host_files(state, dependency).items():
-            write(state.path / filename, content)
+            path = state.path / filename
+            old = path.with_suffix(".properties.fragment")
+            if path.parent.name == "cli" and (old.exists() or old.is_symlink()):
+                private_file(old)
+                old.unlink()
+            write(path, content)
         return
     # Redis maintenance uses the source credentials; its old JSON copies have no reader.
     cli = state.path / "cli"
@@ -105,18 +109,21 @@ def recipient_files(state, name):
                                               state.credential("redis-monitor")}) + "\n"}
     if name == "pricing":
         return application_files(state, name, "/run/infrastructure/ca.crt")
-    files = {"ca.crt": (certificates.ca / "cert.pem").read_bytes()}
+    files = {"ca.pem": (certificates.ca / "cert.pem").read_bytes()}
     if name in APPLICATIONS:
-        files.update(application_files(state, name, "/run/infrastructure/ca.crt"))
+        files.update(application_files(state, name, "/run/kafka-client/ca.pem"))
     elif name == "kafka":
-        current = certificates.current("kafka")
-        files.update({"server.crt": (current / "cert.pem").read_bytes(),
-                      "server.key": (current / "key.pem").read_bytes()})
-        for role in ("broker", "controller"):
-            files[role + "-username"] = "kafka-" + role + "\n"
-            files[role + "-password"] = state.credential("kafka-" + role) + "\n"
+        for role, filename in (("kafka", "server.pem"), ("kafka-broker", "broker.pem"),
+                               ("kafka-controller", "controller.pem")):
+            pair = certificates.current(role)
+            files[filename] = (pair / "cert.pem").read_bytes() + (pair / "key.pem").read_bytes()
+        files["bootstrap.properties"] = (
+            "security.protocol=SSL\nssl.truststore.type=PEM\nssl.truststore.location=/run/kafka-security/ca.pem\n"
+            "ssl.endpoint.identification.algorithm=https\nssl.keystore.type=PEM\n"
+            "ssl.keystore.location=/run/kafka-security/broker.pem\ndefault.api.timeout.ms=10000\nrequest.timeout.ms=5000\n"
+        )
     else:
-        files.update({"username": name + "\n", "password": state.credential(name) + "\n"})
+        files["password"] = state.credential(name) + "\n"
     return files
 
 
@@ -173,14 +180,17 @@ def deliver(state, dependency, selected=None):
         render(state)
     # Resolve every identity before changing recipient files. No dependency is started.
     users = {name: runtime_user(state, name) for name in names}
+    changed = set()
     for name in names:
         uid, gid = users[name]
         files = recipient_files(state, name)
         directory = state.path / "runtime" / name
         private_dir(directory)
-        # Retire the old generated Pricing TLS and generic monitor files, without touching unrelated files.
         retired = {"pricing": {"ca.crt", "spring.ssl.bundle.pem.infrastructure.truststore.certificate",
-                               "spring.data.redis.ssl.bundle"}, "redis-monitor": {"ca.crt", "username", "password"}}
+                               "spring.data.redis.ssl.bundle"}, "redis-monitor": {"ca.crt", "username", "password"},
+                   "inventory": {"ca.crt"}, "reservation": {"ca.crt"}, "kafka-monitor": {"ca.crt", "username"},
+                   "kafka": {"ca.crt", "server.crt", "server.key", "broker-username", "broker-password",
+                             "controller-username", "controller-password"}}
         for filename in retired.get(name, set()):
             old = directory / filename
             if old.exists() or old.is_symlink():
@@ -188,27 +198,40 @@ def deliver(state, dependency, selected=None):
                 old.unlink()
         require(set(p.name for p in directory.iterdir()) <= set(files) | {"delivery.json"},
                 "Unexpected recipient file; inspect the private runtime directory")
+        descriptor = directory / "delivery.json"
+        previous = {}
+        if descriptor.exists() or descriptor.is_symlink():
+            private_file(descriptor)
+            previous = json.loads(descriptor.read_text())
+        hashes = {filename: hashlib.sha256(value.encode() if isinstance(value, str) else value).hexdigest()
+                  for filename, value in files.items()}
         mounts = []
         for filename, value in files.items():
             source = directory / filename
-            recipient_copy(state, source, value, uid, gid)
+            if (dependency == "kafka" and source.exists() and previous.get("uid") == uid
+                    and previous.get("gid") == gid and previous.get("content_sha256", {}).get(filename) == hashes[filename]):
+                private_file(source, uid=uid, mode=0o400)
+            else:
+                recipient_copy(state, source, value, uid, gid)
+                changed.add(name)
             if name == "redis":
                 target = "/run/secrets/" + ("redis_users_acl" if filename == "users.acl" else "redis_monitor_password")
             elif name == "redis-monitor":
                 target = "/run/secrets/redis_monitor_password_file"
-            elif filename in ("ca.crt", "server.crt", "server.key", "broker-username", "broker-password",
-                              "controller-username", "controller-password", "username", "password"):
-                target = "/run/infrastructure/" + filename
+            elif name == "kafka":
+                target = "/run/kafka-security/" + filename
+            elif name == "kafka-monitor":
+                target = "/run/kafka-monitor/" + filename
+            elif dependency == "kafka":
+                target = "/run/kafka-client/ca.pem" if filename == "ca.pem" else "/run/kafka-config/" + filename
             else:
                 target = "/run/secrets/" + filename
             mounts.append({"type": "bind", "source": str(source), "target": target, "read_only": True})
-        # Passive inventory; never automatically combined with compose.yaml.
-        write(directory / "delivery.json", json.dumps({"recipient": name, "uid": uid, "gid": gid,
+        write(descriptor, json.dumps({"recipient": name, "uid": uid, "gid": gid,
               "image": reader_image(state) if name in APPLICATIONS else image(state, RECIPIENTS[name]),
-              "mounts": mounts, "enforcement": False, "content_sha256": {
-                  filename: hashlib.sha256(value.encode() if isinstance(value, str) else value).hexdigest()
-                  for filename, value in files.items()}}, indent=2) + "\n")
+              "mounts": mounts, "enforcement": dependency == "kafka", "content_sha256": hashes}, indent=2) + "\n")
         print("Prepared recipient: " + name)
+    return changed
 
 
 def verify_containers(state, dependency):
@@ -219,7 +242,7 @@ def verify_containers(state, dependency):
         private_file(descriptor)
         delivery = json.loads(descriptor.read_text())
         uid, gid = runtime_user(state, name)
-        require(delivery["uid"] == uid and delivery["gid"] == gid and delivery["enforcement"] is False,
+        require(delivery["uid"] == uid and delivery["gid"] == gid and delivery["enforcement"] == (dependency == "kafka"),
                 "Recipient runtime identity changed; rerun recipients apply")
         files = recipient_files(state, name)
         require({Path(m["source"]).name for m in delivery["mounts"]} == set(files), "Recipient mount set differs")

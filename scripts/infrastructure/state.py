@@ -16,7 +16,6 @@ IDENTITIES = {
     "pricing-cache": "redis", "redis-monitor": "redis", "redis-admin": "redis",
     "inventory-events": "kafka", "reservation-events": "kafka",
     "kafka-monitor": "kafka", "kafka-provisioner": "kafka",
-    "kafka-broker": "kafka", "kafka-controller": "kafka",
 }
 
 
@@ -137,10 +136,10 @@ class State:
         return value
 
     def credential_binding(self, identity):
-        if identity in ("inventory-events", "reservation-events", "kafka-monitor", "kafka-provisioner"):
+        if IDENTITIES.get(identity) == "kafka":
             path = self.path / "kafka/provisioned.json"
             if not path.exists() and not path.is_symlink():
-                require(not (self.path / "kafka/fixture/broker/bootstrap.properties").exists(),
+                require(not (self.path / "runtime/kafka/bootstrap.properties").exists(),
                         "Kafka provisioning record is missing; restore it explicitly")
                 return None
             private_file(path)

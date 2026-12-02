@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Private infrastructure setup and explicit Redis policy application; no sibling-repository writes."""
+"""Private infrastructure setup and explicit Redis and Kafka policy application."""
 
 import os
 import json
@@ -20,7 +20,8 @@ def verify(state, dependency):
         certificates = Certificates(state)
         require(not (certificates.root / ".ca.pending").exists(), "Interrupted CA setup requires explicit recovery")
         certificates.validate_ca()
-        certificates.current("kafka")
+        for role in ("kafka", "kafka-broker", "kafka-controller"):
+            certificates.current(role)
     expected = host_files(state, dependency)
     directories = {filename.rsplit("/", 1)[0] for filename in expected}
     for directory_name in directories:
@@ -48,9 +49,7 @@ def main(args):
              (len(args) == 3 and args[:2] == ["recipients", "apply"]) or
              (len(args) == 3 and args[0] == "rotate-credential" and args[2] == "--local-only") or
              (dependency == "kafka" and args in (["certificates", "issue"], ["certificates", "renew"],
-                                                ["policy", "plan"], ["policy", "apply"],
-                                                ["fixture", "down"], ["fixture", "logs"],
-                                                ["fixture", "topics"])) or
+                                                ["policy", "plan"], ["policy", "apply"], ["start"], ["topics"])) or
              (dependency == "redis" and (args in (["prepare"], ["check"], ["policy", "plan"],
                                                    ["policy", "apply"], ["policy", "verify"]) or
                                          (len(args) >= 3 and args[0] == "cli"))))
@@ -74,7 +73,8 @@ def main(args):
                 certificates.init_ca()
             state.init_credentials(dependency)
             if dependency == "kafka":
-                certificates.issue("kafka")
+                for role in ("kafka", "kafka-broker", "kafka-controller"):
+                    certificates.issue(role)
             prepare_host_files(state, dependency)
             if dependency == "redis":
                 redis.render(state)
@@ -82,20 +82,19 @@ def main(args):
             print("Initialized " + dependency + " private state; existing credentials preserved.")
             return
         state.check_target()
-        if dependency == "kafka" and args[0] in ("policy", "fixture"):
-            fixture = kafka.Fixture(state)
+        if dependency == "kafka" and args[0] in ("policy", "start", "topics"):
+            broker = kafka.Kafka(state)
             if args == ["policy", "apply"]:
                 verify(state, dependency)
-                fixture.apply()
+                broker.apply()
             elif args == ["policy", "plan"]:
-                if fixture.plan():
+                if broker.plan():
                     sys.exit(2)
-            elif args == ["fixture", "down"]:
-                fixture.compose("down", "--remove-orphans")
-            elif args == ["fixture", "logs"]:
-                sys.stdout.buffer.write(fixture.compose("logs", "--tail", "100", "rentflow-kafka", "rentflow-kafka-exporter"))
+            elif args == ["start"]:
+                broker.start()
             else:
-                sys.stdout.buffer.write(fixture.tool("topics", "--list").stdout)
+                require(broker.ready(), "Kafka must be running with its policy applied")
+                sys.stdout.buffer.write(broker.tool("topics", "--list", identity="kafka-monitor").stdout)
         elif args[0] == "policy":
             if args[1] == "verify":
                 redis.verify_loaded(state)
@@ -130,6 +129,8 @@ def main(args):
             print("Kafka development certificate prepared; run local-kafka.sh recipients apply kafka to refresh delivery.")
         elif args[0] == "recipients":
             verify(state, dependency)
+            if dependency == "kafka":
+                kafka.Kafka(state).reserve()
             deliver(state, dependency, args[2] if len(args) == 3 else None)
         else:
             verify(state, dependency)

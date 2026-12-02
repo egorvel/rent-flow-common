@@ -35,8 +35,8 @@ Before the first start, provision security with the dependency scripts:
   ${SCRIPT_DIR}/local-keycloak.sh bootstrap
   ${SCRIPT_DIR}/local-redis.sh init
   ${SCRIPT_DIR}/local-redis.sh policy apply
-
-Kafka security preparation: ${SCRIPT_DIR}/local-kafka.sh help
+  ${SCRIPT_DIR}/local-kafka.sh init
+  ${SCRIPT_DIR}/local-kafka.sh policy apply
 
 Run Inventory, Pricing and Reservation separately in your IDE or shell.
 EOF

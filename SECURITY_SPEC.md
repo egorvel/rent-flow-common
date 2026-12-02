@@ -747,9 +747,9 @@ Kafka setup can run before or after Redis without changing Redis's sources or pr
 | `credentials/<identity>.password` | Independent, generated 384-bit random credentials; source files remain host-owned `0600` |
 | `certificates/ca/{key,cert}.pem` | One development CA per state; key remains with provisioning tooling |
 | `certificates/ca.sha256` | Persistent CA certificate identity; rejects missing/replaced CA state |
-| `certificates/kafka/<generation>/{key,cert}.pem` | Separate Kafka server key/certificate; `current` selects the generation |
-| `ide/<application>/` | Staged config-tree property files; no writes to sibling repositories or existing OIDC imports |
-| `cli/*.properties.fragment` | Private, identity-specific Kafka authentication/trust fragments |
+| `certificates/{kafka,kafka-broker,kafka-controller}/<generation>/{key,cert}.pem` | Separate Kafka key pairs; `current` selects each generation |
+| `ide/<application>/` | Local config-tree files for each dependency client |
+| `cli/*.properties` | Private Kafka CLI authentication and trust files |
 | `runtime/<recipient>/` | Selected UID-owned recipient copies and a passive read-only mount inventory |
 
 All private directories are host-owned `0700`. Existing source file ownership/modes, credential
@@ -760,10 +760,10 @@ invalid existing credentials are errors, not requests to generate replacements.
 
 Redis identities are `pricing-cache`, `redis-monitor`, `redis-admin`. Kafka identities are
 `inventory-events`, `reservation-events`, `kafka-monitor`, `kafka-provisioner`, plus separate
-`kafka-broker` and `kafka-controller` credential material. The Phase 3 fixture uses internal
-certificate identities and retains the Phase 0 password files.
+`kafka-broker` and `kafka-controller` certificate identities. Existing Phase 0 source files
+are preserved during the cutover. The broker and controller use their certificates for authentication.
 Applications receive only their own runtime identity; administrative credentials remain in
-host-side CLI/provisioning files. Exact dependency permissions remain in later increments.
+host-side CLI/provisioning files. Sections 20 and 21 define the live permissions.
 
 ### Development certificates and trust
 
@@ -773,7 +773,7 @@ usage, and cover DNS SANs `rentflow-kafka`, `localhost` and IP SAN `127.0.0.1`. 
 independent random serials. Certificate generation and trust delivery apply only to Kafka;
 Redis TLS is excluded from the agreed infrastructure scope.
 
-`local-kafka.sh init` prepares the CA and first Kafka certificate. Repeated initialization/issuance
+`local-kafka.sh init` prepares the CA and the three Kafka certificates. Repeated initialization/issuance
 validates and preserves both. Verification warns within 30 days of expiry; expired/invalid material fails
 with a bounded diagnostic. No workstation/JVM global trust store is changed. Client files
 reference only the CA certificate; no application or exporter receives a server or CA private key.
@@ -812,23 +812,16 @@ model. The descriptors are passive inventories; tooling never applies them to Co
 verification mounts exactly the selected files, checks content/readability under the recipient
 UID, attempts chmod/writes that must fail, and proves an unrelated UID cannot read application copies.
 
-Pricing's config-tree files contain only its Redis username/password.
-Inventory/Reservation files contain their own SCRAM login-module configuration and PEM CA trust,
-including hostname verification (`https`). The login module supports the two proposed SCRAM
-mechanisms; neither a mechanism nor `security.protocol` is selected here. Service-scoped phases
-must complete and verify these settings before importing the staged files.
-
-Kafka CLI files are deliberately fragments, not runnable client configurations. Redis maintenance
-reads the protected source credentials directly; no separate Redis CLI credential copies are needed.
-Passwords/private keys are never expanded into command arguments or printed. Config-tree import,
-live CLI wrappers, exporter configuration, health checks and server enforcement are coordinated
-with their owning later increments. Existing OIDC imports and ordinary startup are preserved.
+Pricing's config-tree contains its Redis username and password. Inventory's and Reservation's
+include SCRAM-SHA-512 login, `SASL_SSL`, and PEM trust with `https` hostname verification. The
+separate OIDC config tree remains available for Reservation. The CLI files under `cli/` follow the
+same Kafka security settings for the host CA path. Redis maintenance reads its source credentials.
 
 ### Explicit lifecycle and recovery
 
-Foundation preparation does not apply live policy. `local-redis.sh policy plan|apply|verify` owns
-Redis's enforcement contract in section 20. `local-kafka.sh policy plan|apply` owns the isolated
-Kafka fixture in section 21. Each script determines the scope of its policy commands.
+Use `local-redis.sh policy plan|apply|verify` for Redis (§20) and `local-kafka.sh policy plan|apply`
+for the selected Kafka project (§21). Initialization prepares source material. Explicit policy
+application provisions the broker and refreshes the runtime recipients.
 
 `rotate-credential <identity> --local-only` explicitly replaces one **unprovisioned Phase 0** source
 credential and refreshes derived host files; `recipients apply` refreshes container copies afterward.
@@ -1128,33 +1121,49 @@ Verification of dependency script separation on 2026-12-01:
 - Script help, rejection of former `local-dev.sh` setup commands, Python/shell syntax,
   local documentation links and whitespace checks passed.
 
-## 21. Secured Kafka fixture
+## 21. Secured Kafka in the normal Compose stack
 
-Use a distinct project and private state directory for each fixture. Choose a free loopback Kafka
-port. Run from Common's root with the pinned Kafka, Redis helper and exporter images available.
+From Common, initialize private state and apply policy before starting local applications:
 
 ```bash
-export COMPOSE_PROJECT_NAME=rentflow-kafka-fixture-inventory
-export INFRASTRUCTURE_STATE_DIR="$(mktemp -d)"
-export KAFKA_PORT=19093
 ./scripts/local-kafka.sh init
 ./scripts/local-kafka.sh policy apply
 ./scripts/local-kafka.sh policy plan
-./scripts/local-kafka.sh fixture topics
+./scripts/local-kafka.sh topics
 ```
 
-`policy apply` starts the secured fixture broker and exporter. `policy plan` reports missing policy
-with exit code 2 and checks the live ACLs, topic settings and SCRAM mechanism metadata. Apply adds
-missing declarations and stops for unexpected managed ACLs or incompatible topic settings. Use
-`fixture logs` for diagnostics and `fixture down` to remove containers while retaining storage.
-To discard the isolated project and its volume, run
-`docker compose --profile observability down --volumes --remove-orphans` with the same fixture
-environment. The normal Compose stack uses its existing configuration until the service handoffs.
+`policy apply` starts the secured broker, adds missing users, ACLs and topics, and checks runtime
+SCRAM authentication. Unexpected managed grants or incompatible topic settings require review.
+After verification it records policy readiness in the Kafka volume. Compose's authenticated
+health check requires that record, so applications and the exporter wait for provisioning.
+`policy plan` checks the live ACLs, topic settings and SCRAM mechanism metadata and exits `2`
+for pending policy or a stopped broker. Daily `local-dev.sh start` starts the provisioned broker.
+
+### Upgrade an existing local broker
+
+Stop Inventory and Reservation in the IDE and stop the Kafka clients in Compose before applying
+policy. Keep the existing Compose project, infrastructure state and Kafka volume.
+
+```bash
+docker compose --profile observability stop inventory reservation rentflow-kafka-exporter
+./scripts/local-kafka.sh init
+./scripts/local-kafka.sh policy apply
+./scripts/local-kafka.sh policy plan
+docker compose --profile observability up --build --detach --wait inventory reservation
+```
+
+Start `rentflow-kafka-exporter` with the observability profile if you use it. The cutover recreates
+the broker container on its existing volume, preserving the cluster ID, topic IDs, messages and
+consumer offsets. It adds SCRAM credentials through Kafka after startup using internal mutual TLS.
+If provisioning stops partway, address the reported error and rerun `policy apply` on that project.
+`local-kafka.sh reset` deletes Kafka storage and requires a fresh policy application afterward.
+
+### Connections and permissions
 
 | Connection | Address | Identity and transport |
 | --- | --- | --- |
 | Host applications | `localhost:$KAFKA_PORT` | SCRAM-SHA-512 over TLS |
-| Container applications and exporter | `rentflow-kafka:19092` on the fixture messaging network | SCRAM-SHA-512 over TLS |
+| Container applications and exporter | `rentflow-kafka:19092` on the Common messaging network | SCRAM-SHA-512 over TLS |
 | Internal broker listener | `rentflow-kafka:29094` | Mutual TLS with the broker certificate |
 | KRaft controller | `rentflow-kafka:29093` | Mutual TLS with the controller listener certificate |
 
@@ -1184,22 +1193,23 @@ is loaded into the exporter process environment at launch because v1.10.0 uses
 [Kafka 4.3 broker source](https://github.com/apache/kafka/blob/4.3/core/src/main/scala/kafka/server/KafkaApis.scala)
 and [exporter v1.10.0 source](https://github.com/danielqsj/kafka_exporter/blob/v1.10.0/kafka_exporter.go).
 
-Service configuration files live under `$INFRASTRUCTURE_STATE_DIR/kafka/fixture/`.
+### Client setup and verification
 
-- IDE runs use the `ide/inventory/` or `ide/reservation/` config tree with the host Kafka address.
-- Container runs mount their own six `spring.kafka.properties.*` files read-only into the
-  service config tree and their `ca.pem` at `/run/kafka-client/ca.pem`. These copies are prepared
-  for UID 10001. Join the fixture messaging network and use its Kafka service address.
-- Each service should disable its startup topic creation when testing against this fixture.
-  The fixture has already provisioned both topics.
+- Use the regular `local` profile in the IDE and set `INVENTORY_KAFKA_CONFIG_DIR` or
+  `RESERVATION_KAFKA_CONFIG_DIR` to the corresponding absolute `ide/` directory under the
+  infrastructure state. Use `localhost:$KAFKA_PORT` for the host address.
+- Common mounts each container's `runtime/<service>/` config-tree files and CA individually,
+  read-only. Standalone Compose uses the same files and joins the Common messaging network.
+  Set `RENTFLOW_KAFKA_NETWORK` and the service's `*_KAFKA_RECIPIENT_DIR` when using a custom
+  Common project or state directory. Common provisions both service topics before application startup.
+- `local-kafka.sh topics` uses the scoped monitor configuration. For other authorized inspection,
+  Kafka CLI tools accept `--command-config` pointing to the identity's private `cli/*.properties`
+  file. Keep administrative files outside services and exporters.
 
-Existing local storage can be rehearsed by using the base Compose service in a disposable project,
-then applying the fixture policy against that same project's retained volume. The overlay uses the
-same cluster identity and storage mount. It creates SCRAM credentials through Kafka after startup
-using mutual TLS, with no credential seeding through the storage formatter.
-
-Run the isolated Kafka acceptance tests with
+Run the Kafka acceptance tests with
 `INFRASTRUCTURE_CONTAINER_TESTS=1 python3 -m unittest discover -s scripts/infrastructure -p test_kafka.py -v`.
-The tests cover idempotent writes on both client paths, topic and group authorization, TLS and
-SCRAM rejection, real exporter lag, and preservation of the cluster ID, topic ID, message,
-source credentials and CA through retained-volume cutover and fixture recreation.
+The tests use disposable projects with the regular secured Compose configuration. They cover both
+client listeners, real topic/group/administration denials, TLS and SCRAM rejection, exporter lag,
+and retention of the cluster ID, topic ID, message, consumer offsets, source credentials and CA
+through migration and container recreation. The combined smoke suite uses a dedicated test identity
+scoped to its synthetic persistence topic and test group in its disposable project.

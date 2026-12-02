@@ -1,4 +1,4 @@
-"""Kafka policy and cutover rehearsal for isolated Compose projects."""
+"""Kafka policy for the selected local Compose project."""
 
 import hashlib
 import json
@@ -6,17 +6,15 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import time
 
-from certificates import Certificates
-from delivery import application_files, jaas, recipient_copy, runtime_user
-from state import ROOT, SetupError, private_file, require, write
+from delivery import deliver
+from state import ROOT, SetupError, private_file, require
 
 SECURITY = ROOT / "security/kafka"
 BOOTSTRAP = "kafka-provisioner"
 INTERNAL = "rentflow-kafka:19092"
-CA_PATH = "/run/kafka-client/ca.pem"
-TRUST = {"ssl.truststore.type": "PEM", "ssl.truststore.location": CA_PATH,
-         "ssl.endpoint.identification.algorithm": "https"}
+READY = "/var/lib/kafka/data/.rentflow-policy-ready"
 RESOURCE = re.compile(r"ResourcePattern\(resourceType=(\w+), name=([^,]+), patternType=(\w+)\)")
 ENTRY = re.compile(r"principal=([^,]+), host=([^,]+), operation=(\w+), permissionType=(\w+)")
 
@@ -33,35 +31,31 @@ def execute(args, action, *, env=None, data=None, check=True):
     if check and result.returncode:
         # External diagnostics may contain passwords or record payloads.
         output = result.stdout + result.stderr
+        if b"address already in use" in output or b"port is already allocated" in output:
+            raise SetupError(action + " failed because the Kafka host port is in use; check KAFKA_PORT")
         for reason in (b"SaslAuthenticationException", b"SslAuthenticationException",
                        b"TopicAuthorizationException", b"GroupAuthorizationException",
                        b"ClusterAuthorizationException", b"TimeoutException"):
             if reason in output:
                 raise SetupError(f"{action} failed ({reason.decode()})")
-        raise SetupError(action + " failed; use local-kafka.sh fixture logs for broker diagnostics")
+        raise SetupError(action + " failed; use local-kafka.sh logs for broker diagnostics")
     return result
 
 
-class Fixture:
+class Kafka:
     def __init__(self, state):
         state.check_target()
         self.state = state
         self.project = state.target["project"]
-        explicit_path = Path(os.environ.get("INFRASTRUCTURE_STATE_DIR", "."))
-        require(os.environ.get("COMPOSE_PROJECT_NAME") == self.project and
-                bool(re.fullmatch(r"rentflow-kafka-fixture-[a-z0-9][a-z0-9-]*", self.project)) and
-                explicit_path.is_absolute() and explicit_path == state.path,
-                "Set COMPOSE_PROJECT_NAME=rentflow-kafka-fixture-<name> and an explicit absolute INFRASTRUCTURE_STATE_DIR")
-        self.directory = state.path / "kafka/fixture"
-        self.env = {**os.environ, "KAFKA_FIXTURE_DIR": str(self.directory)}
-        self.base = ["docker", "compose", "--project-directory", str(ROOT),
-                     "--file", str(ROOT / "compose.yaml")]
-        self.command = self.base + ["--file", str(SECURITY / "fixture.compose.yaml"), "--profile", "observability"]
+        self.env = os.environ.copy()
+        self.command = ["docker", "compose", "--project-directory", str(ROOT),
+                        "--file", str(ROOT / "compose.yaml"), "--profile", "observability"]
         self.image = state.config["services"]["rentflow-kafka"]["image"]
         self.policy = json.loads((SECURITY / "policy.json").read_text())
+        self.ca = state.path / "certificates/ca/cert.pem"
 
     def compose(self, *args):
-        return execute(self.command + list(args), "Kafka fixture Compose " + args[0], env=self.env).stdout
+        return execute(self.command + list(args), "Kafka Compose " + args[0], env=self.env).stdout
 
     def reserve(self):
         record = {"project": self.project, "credentials": {
@@ -69,59 +63,19 @@ class Fixture:
         }}
         self.state.save_json("kafka/provisioned.json", record)
 
-    def prepare(self):
-        self.reserve()
-        certificates = Certificates(self.state)
-        ca = (certificates.ca / "cert.pem").read_bytes()
-        broker = self.directory / "broker"
-        uid, gid = runtime_user(self.state, "kafka")
-        for source, target in (("kafka", "server"), ("kafka-broker", "broker"), ("kafka-controller", "controller")):
-            pair = certificates.issue(source)
-            recipient_copy(self.state, broker / (target + ".pem"),
-                           (pair / "cert.pem").read_bytes() + (pair / "key.pem").read_bytes(), uid, gid)
-            self.env["KAFKA_FIXTURE_" + target.upper() + "_REVISION"] = hashlib.sha256(
-                (pair / "cert.pem").read_bytes()).hexdigest()
-        recipient_copy(self.state, broker / "ca.pem", ca, uid, gid)
-        recipient_copy(self.state, broker / "bootstrap.properties", properties({
-            **TRUST, "security.protocol": "SSL", "ssl.truststore.location": "/run/kafka-security/ca.pem",
-            "ssl.keystore.type": "PEM", "ssl.keystore.location": "/run/kafka-security/broker.pem",
-            "default.api.timeout.ms": "10000", "request.timeout.ms": "5000"}), uid, gid)
-        uid, gid = runtime_user(self.state, "kafka-monitor")
-        monitor = self.directory / "monitor"
-        recipient_copy(self.state, monitor / "ca.pem", ca, uid, gid)
-        recipient_copy(self.state, monitor / "password", self.state.credential("kafka-monitor") + "\n", uid, gid)
-        client = self.directory / "client"
-        write(client / "ca.pem", ca)
-        for name in self.policy["acls"]:
-            write(client / (name + ".properties"), properties({
-                **TRUST, "security.protocol": "SASL_SSL", "sasl.mechanism": "SCRAM-SHA-512",
-                "sasl.jaas.config": jaas(self.state, name).strip(), "default.api.timeout.ms": "10000",
-                "request.timeout.ms": "5000"}))
-        settings = {"spring.kafka.properties.security.protocol": "SASL_SSL\n",
-                    "spring.kafka.properties.sasl.mechanism": "SCRAM-SHA-512\n"}
-        for application in ("inventory", "reservation"):
-            for filename, value in (application_files(self.state, application, client / "ca.pem") | settings).items():
-                write(self.directory / "ide" / application / filename, value)
-            for filename, value in application_files(self.state, application, "/run/kafka-client/ca.pem").items():
-                recipient_copy(self.state, self.directory / application / filename, value, 10001, 10001)
-            for filename, value in settings.items():
-                recipient_copy(self.state, self.directory / application / filename, value, 10001, 10001)
-            recipient_copy(self.state, self.directory / application / "ca.pem", ca, 10001, 10001)
-
     def tool(self, tool, *args, identity=BOOTSTRAP, data=None, check=True,
              endpoint=INTERNAL, network=None, config=None, subcommand=()):
-        require(identity in self.policy["acls"], "Unknown Kafka fixture identity")
-        config = config or self.directory / "client" / (identity + ".properties")
-        ca = self.directory / "client/ca.pem"
+        require(identity in self.policy["acls"], "Unknown Kafka identity")
+        config = config or self.state.path / "cli" / (identity + ".properties")
         private_file(config)
-        private_file(ca)
+        private_file(self.ca)
         command = ["docker", "run", "--rm", "-i", "--network", network or self.project + "_messaging",
                    "--user", f"{os.getuid()}:{os.getgid()}",
                    "--mount", f"type=bind,src={config},dst=/run/kafka-client/client.properties,readonly",
-                   "--mount", f"type=bind,src={ca},dst={CA_PATH},readonly",
+                   "--mount", f"type=bind,src={self.ca},dst={self.ca},readonly",
                    "--entrypoint", "/opt/kafka/bin/kafka-" + tool + ".sh", self.image,
                    *subcommand, "--bootstrap-server", endpoint, "--command-config", "/run/kafka-client/client.properties", *args]
-        return execute(command, "Kafka fixture " + tool, data=data, check=check)
+        return execute(command, "Kafka " + tool, data=data, check=check)
 
     def bootstrap(self, tool, *args, data=None):
         command = self.command + ["exec", "-T", "rentflow-kafka", "/opt/kafka/bin/kafka-" + tool + ".sh",
@@ -182,9 +136,8 @@ class Fixture:
         return missing
 
     def plan(self):
-        if not (self.directory / "client" / (BOOTSTRAP + ".properties")).exists() or not self.compose(
-                "ps", "-q", "--status", "running", "rentflow-kafka").strip():
-            print("Kafka fixture policy pending. Run local-kafka.sh policy apply.")
+        if not self.ready():
+            print("Kafka policy pending or broker stopped. Run local-kafka.sh policy apply for first setup.")
             return True
         missing_acls = self.acl_drift(self.tool, self.policy["acls"])
         missing_topics = self.topic_drift()
@@ -194,10 +147,45 @@ class Fixture:
         print(f"Kafka policy: {len(missing_acls)} ACLs, {len(missing_topics)} topics, {len(missing_users)} identities pending.")
         return bool(missing_acls or missing_topics or missing_users)
 
+    def ready(self):
+        return execute(self.command + ["exec", "-T", "rentflow-kafka", "test", "-f", READY],
+                       "Kafka readiness", env=self.env, check=False).returncode == 0
+
+    def start(self):
+        require((self.state.path / "kafka/provisioned.json").is_file(),
+                "Kafka policy is pending; run local-kafka.sh init and local-kafka.sh policy apply")
+        self.compose("up", "--detach", "--no-deps", "rentflow-kafka")
+        require(self.ready(), "Kafka policy is pending on this volume; run local-kafka.sh policy apply")
+        self.wait_healthy()
+
+    def wait_healthy(self):
+        container = self.compose("ps", "--quiet", "rentflow-kafka").decode().strip()
+        require(bool(container), "Kafka is not running; check local-kafka.sh logs")
+        deadline = time.monotonic() + 90
+        while True:
+            health = execute(["docker", "inspect", "--format", "{{.State.Health.Status}}", container],
+                             "Kafka container health").stdout.strip()
+            if health == b"healthy":
+                break
+            require(time.monotonic() < deadline, "Kafka did not become healthy; check local-kafka.sh logs")
+            time.sleep(1)
+        print("Secured Kafka is ready.")
+
     def apply(self):
-        self.prepare()
-        print("Starting the secured fixture broker", flush=True)
-        self.compose("up", "--detach", "--wait", "--wait-timeout", "90", "--no-deps", "rentflow-kafka")
+        self.reserve()
+        changed = deliver(self.state, "kafka")
+        print("Starting the secured Kafka broker", flush=True)
+        recreate = ["--force-recreate"] if "kafka" in changed else []
+        self.compose("up", "--detach", "--no-deps", *recreate, "rentflow-kafka")
+        self.compose("exec", "-T", "rentflow-kafka", "rm", "-f", READY)
+        deadline = time.monotonic() + 90
+        while True:
+            try:
+                self.bootstrap("topics", "--list")
+                break
+            except SetupError:
+                require(time.monotonic() < deadline, "Kafka internal TLS bootstrap did not become ready; check local-kafka.sh logs")
+                time.sleep(1)
         print("Checking Kafka credentials, ACLs and topics", flush=True)
         self.ensure_scram(BOOTSTRAP, self.bootstrap)
         self.ensure_acls(self.bootstrap, (BOOTSTRAP,))
@@ -214,5 +202,6 @@ class Fixture:
         for identity in self.policy["acls"]:
             if identity != BOOTSTRAP:
                 self.tool("topics", "--list", identity=identity)
-        self.compose("up", "--detach", "--no-deps", "rentflow-kafka-exporter")
-        print("Secured Kafka fixture ready. Source credentials and existing topics preserved.")
+        self.compose("exec", "-T", "rentflow-kafka", "touch", READY)
+        self.wait_healthy()
+        print("Kafka policy applied. Source credentials and existing Kafka data preserved.")

@@ -11,12 +11,7 @@ readonly PRICING_BASE_URL="http://localhost:${PRICING_PORT}"
 readonly RESERVATION_BASE_URL="http://localhost:${RESERVATION_PORT}"
 readonly SERIAL_NUMBER="SMOKE-001"
 readonly PRICING_CACHE_KEY="rentflow:pricing:v1:pricingBySerial::${SERIAL_NUMBER}"
-readonly KAFKA_SMOKE_TOPIC="rentflow.smoke.events.v1"
-readonly KAFKA_SMOKE_MESSAGE='{"eventId":"SMOKE-001","eventType":"smoke-test"}'
 readonly CANCELLATION_SERIAL_NUMBER="SMOKE-CANCEL-001"
-readonly CANCELLATION_SOURCE_TOPIC="rentflow.reservation.cancelled.v1"
-readonly CANCELLATION_DLT_TOPIC="rentflow.inventory.reservation-cancellation.dlt.v1"
-readonly CANCELLATION_GROUP="rentflow.inventory.reservation-cancellation.v1"
 readonly CANCELLATION_CREATION_KEY="d880f919-2b5c-4f7e-a56d-e047e7d932a6"
 readonly CANCELLATION_CREATION_REQUEST='{"orderId":"SMOKE-ORDER","items":[{"serialNumber":"SMOKE-CANCEL-001","startDate":"9999-12-30","endDate":"9999-12-31"}]}'
 readonly CANCELLATION_ITEM_RESERVED='{"serialNumber":"SMOKE-CANCEL-001","type":"Industrial drill","name":"Cancellation smoke drill","status":"RESERVED"}'
@@ -243,58 +238,11 @@ assert_bootstrap_state() {
 }
 
 create_kafka_smoke_event() {
-    compose exec --no-TTY rentflow-kafka \
-        /opt/kafka/bin/kafka-topics.sh \
-        --bootstrap-server localhost:19092 \
-        --create \
-        --if-not-exists \
-        --topic "$KAFKA_SMOKE_TOPIC" \
-        --partitions 1 \
-        --replication-factor 1 >/dev/null
-
-    printf '%s\n' "$KAFKA_SMOKE_MESSAGE" | compose exec --no-TTY rentflow-kafka \
-        /opt/kafka/bin/kafka-console-producer.sh \
-        --bootstrap-server localhost:19092 \
-        --topic "$KAFKA_SMOKE_TOPIC"
+    python3 scripts/infrastructure/kafka_smoke.py create
 }
 
 assert_cancellation_topics() {
-    local source_description
-    local source_config
-    local dlt_description
-    local dlt_config
-
-    source_description="$(compose exec --no-TTY rentflow-kafka \
-        /opt/kafka/bin/kafka-topics.sh \
-        --bootstrap-server localhost:19092 \
-        --describe \
-        --topic "$CANCELLATION_SOURCE_TOPIC")"
-    source_config="$(compose exec --no-TTY rentflow-kafka \
-        /opt/kafka/bin/kafka-configs.sh \
-        --bootstrap-server localhost:19092 \
-        --entity-type topics \
-        --entity-name "$CANCELLATION_SOURCE_TOPIC" \
-        --describe)"
-    dlt_description="$(compose exec --no-TTY rentflow-kafka \
-        /opt/kafka/bin/kafka-topics.sh \
-        --bootstrap-server localhost:19092 \
-        --describe \
-        --topic "$CANCELLATION_DLT_TOPIC")"
-    dlt_config="$(compose exec --no-TTY rentflow-kafka \
-        /opt/kafka/bin/kafka-configs.sh \
-        --bootstrap-server localhost:19092 \
-        --entity-type topics \
-        --entity-name "$CANCELLATION_DLT_TOPIC" \
-        --describe)"
-
-    [[ "$source_description" == *"PartitionCount: 3"* ]] \
-        || fail "Cancellation source topic does not have three partitions"
-    [[ "$source_config" == *"cleanup.policy=delete"* && "$source_config" == *"retention.ms=604800000"* ]] \
-        || fail "Cancellation source topic policy is invalid"
-    [[ "$dlt_description" == *"PartitionCount: 3"* ]] \
-        || fail "Cancellation DLT does not have three partitions"
-    [[ "$dlt_config" == *"cleanup.policy=delete"* && "$dlt_config" == *"retention.ms=2592000000"* ]] \
-        || fail "Cancellation DLT policy is invalid"
+    python3 scripts/infrastructure/kafka_smoke.py topics
 }
 
 create_cancellation_item() {
@@ -403,8 +351,7 @@ wait_for_cancellation_group() {
     local attempt=1
 
     while ((attempt <= 60)); do
-        if compose exec --no-TTY rentflow-kafka sh -ec \
-            "/opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-server localhost:19092 --describe --group '$CANCELLATION_GROUP' 2>/dev/null | awk '\$1 == \"$CANCELLATION_GROUP\" && \$2 == \"$CANCELLATION_SOURCE_TOPIC\" { found=1; lag += \$6 } END { exit !(found && lag == 0) }'"; then
+        if python3 scripts/infrastructure/kafka_smoke.py lag 2>/dev/null; then
             return
         fi
         sleep 1
@@ -622,17 +569,7 @@ assert_expiration_flow() {
 }
 
 assert_kafka_smoke_event_readable() {
-    local response
-
-    response="$(compose exec --no-TTY rentflow-kafka \
-        /opt/kafka/bin/kafka-console-consumer.sh \
-        --bootstrap-server localhost:19092 \
-        --topic "$KAFKA_SMOKE_TOPIC" \
-        --from-beginning \
-        --max-messages 1 \
-        --timeout-ms 10000 2>/dev/null)"
-    [[ "$response" == "$KAFKA_SMOKE_MESSAGE" ]] \
-        || fail "Kafka did not return the persisted smoke-test event"
+    python3 scripts/infrastructure/kafka_smoke.py read
 }
 
 assert_inventory_runtime_image() {
@@ -835,8 +772,8 @@ wait_for_service_health rentflow-postgres 60
 assert_bootstrap_state
 
 info "Starting Kafka and verifying an explicit topic round trip"
-compose up --detach rentflow-kafka
-wait_for_service_health rentflow-kafka 90
+./scripts/local-kafka.sh init
+./scripts/local-kafka.sh policy apply
 create_kafka_smoke_event
 assert_kafka_smoke_event_readable
 
