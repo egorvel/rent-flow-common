@@ -2,8 +2,9 @@
 
 Status: Common increments 0 and 1 implemented. Increment 2 Common preparation and early Redis
 enforcement are implemented; Pricing-owned validation, standalone configuration and service tests
-remain outstanding. Increments 3–4 remain proposed. Implementation uses separate Common-, Pricing-,
-Inventory- and Reservation-scoped requests; completing an increment does not authorize later increments.
+remain outstanding. Increment 3 Common preparation is implemented in an isolated Kafka fixture.
+Inventory and Reservation adoption and normal-stack enforcement are pending. Increment 4 remains
+proposed. Implementation uses separate Common, Pricing, Inventory and Reservation requests.
 
 Implement service identities and permissions for Redis/Kafka, and encrypted Kafka connections during local development,
 then carry the same security model into production with different credentials, certificates
@@ -106,8 +107,7 @@ Kafka server certificates last 90 days, with expiry warnings within 30 days. See
 [implementation contract and acceptance](SECURITY_SPEC.md#18-infrastructure-phase-0--2026-11-26)
 for staged property files, delivery, rotation limits and recovery.
 
-**Still to finalize:** select Kafka's SCRAM mechanism and verify broker/controller
-authentication/bootstrap during increment 3. Complete coordinated server credential/certificate
+**Still to finalize:** complete coordinated server credential and certificate
 rotation and reload verification during increment 4; initialization never performs implicit rotation.
 
 **Verify:** fresh initialization, repeat initialization, interrupted setup recovery, appropriate
@@ -290,29 +290,58 @@ References: [Redis ACLs](https://redis.io/docs/latest/operate/oss_and_stack/mana
 
 **Order: Common preparation → Inventory → Reservation → Common enforcement.**
 
+Common preparation provides the [isolated secured Kafka fixture](SECURITY_SPEC.md#21-secured-kafka-fixture).
+Inventory and Reservation client adoption precedes enforcement in the normal Compose stack.
+
+| Decision | Agreed approach |
+| --- | --- |
+| Local value and scope | Implement a bounded secured local setup to validate production-facing application configuration, permissions and recovery. Keep one combined broker/controller; do not build a local production cluster or Kubernetes deployment in this phase. |
+| Application authentication and transport | Use SCRAM-SHA-512 over TLS (`SASL_SSL`) for both host and container client listeners, retaining server trust and hostname verification. |
+| Internal Kafka identity | Use mutual TLS on the internal broker and controller listeners, with separate certificate principals and keys. The isolated fixture verifies this configuration and bootstrap on the pinned Kafka release. |
+| Administration | Use a dedicated provisioning identity held outside application/exporter containers. Establish the exact initial bootstrap and ongoing administration privileges explicitly; runtime identities receive no provisioning rights. |
+| Daily local behavior | After all callers and tools are ready, make secured Kafka the normal local configuration. Do not maintain a second normal plaintext setup or automatic unauthenticated fallback. Use isolated secured fixtures before cutover. |
+| Topic ownership | Provision topics explicitly through Common using service-owned topic contracts; remove local application-startup topic creation. Preserve current local partition, replication and retention settings. |
+| Production direction | Leave managed Kafka versus Kubernetes-operated Kafka open. Reuse application configuration, permission/topic contracts and test scenarios; expect deployment, secret delivery and broker provisioning to change. |
+
 **Command ownership:** extend `scripts/local-kafka.sh` with Kafka policy plan/apply, identity/ACL
 and topic provisioning, secured inspection and later coordinated rotation. It already owns Kafka
 management and Phase 0 preparation/certificate operations. Do not add setup/policy commands or an
 optional `kafka` target to `local-dev.sh`; that script remains whole-stack lifecycle orchestration.
+Policy commands take no dependency target. During preparation, they operate on explicitly selected
+fixture projects.
 
 ### Common preparation
 
 - Configure both application client listeners, host `9092` and container `19092`, for
-  `SASL_SSL` with SCRAM-SHA-256 or SCRAM-SHA-512. Select one mechanism during detailed design.
+  `SASL_SSL` with SCRAM-SHA-512.
   Certificates must cover the advertised connection names for both IDE and container clients.
-- Protect broker/controller communication with its own authenticated TLS identity. Verify the
-  supported mechanism and bootstrap order on the pinned Kafka release; client SCRAM settings
-  must not be assumed sufficient for the control plane. Retain the current single-node topology.
-- Define proposed identities `reservation-events`, `inventory-events`, `kafka-monitor` and
+- Protect internal listeners with mutual TLS and separate certificate identities. Issue role
+  certificates with client and server purposes from the existing development CA. Preserve the
+  combined single-node topology and existing network placement.
+- Provision identities `reservation-events`, `inventory-events`, `kafka-monitor` and
   `kafka-provisioner`, separate from broker/controller identities and HTTP/OIDC credentials.
-- Enable Kafka's KRaft authorizer with deny-by-default permissions and an explicitly restricted
-  administration identity. Define literal topic/group permissions before enabling enforcement.
+  Reuse their existing Phase 0 source credentials without implicit regeneration or rotation.
+- Enable Kafka's KRaft authorizer with deny-by-default permissions and a separate administration
+  identity. Prove the initial administrative authentication path before enabling enforcement;
+  define literal runtime ACLs and document the provisioning identity's required privileges.
 - Move secured local topic provisioning to Common tooling using the provisioning identity.
   Service repositories remain owners of topic names, partition counts and retention contracts;
   Common must preserve those settings when provisioning them.
 - Design and rehearse both fresh-volume and retained-volume credential provisioning. Preserve
   cluster ID, topics and messages; never reformat an existing metadata/data volume implicitly.
+  Reserve provisioned Kafka credentials and block local-only source rotation before they can
+  diverge from server state. Coordinated credential rotation/reload remains in increment 4.
 - Prepare an isolated secured broker fixture for the two services' implementation work.
+
+### Local topic provisioning contract
+
+| Topic | Owning service | Partitions | Replication factor | Retention |
+| --- | --- | --- | --- | --- |
+| `rentflow.reservation.cancelled.v1` | Reservation | 3 | 1 | 7 days |
+| `rentflow.inventory.reservation-cancellation.dlt.v1` | Inventory | 3 | 1 | 30 days |
+
+These are the current local requirements. Production availability, replication and sizing remain
+deployment decisions; do not assume the local single-replica settings are production defaults.
 
 ### Runtime permission contract
 
@@ -330,7 +359,8 @@ permission to consume arbitrary groups. DLT inspection/replay uses an explicit o
 ### Inventory changes first
 
 - Supply Kafka authentication and trust configuration to the consumer, DLT producer and any
-  remaining KafkaAdmin usage. Use private files for credentials and retain hostname verification.
+  remaining KafkaAdmin usage. Use supported Spring Kafka configuration and private files for
+  credentials/trust; retain hostname verification and the existing consumer/producer architecture.
 - Replace the current local DLT `NewTopic` provisioning path with the external provisioning
   contract. Retain normal local startup without granting its runtime identity admin privileges.
 - Update standalone Compose, IDE setup and service tests. Verify real secured consumption,
@@ -340,7 +370,7 @@ permission to consume arbitrary groups. DLT inspection/replay uses an explicit o
 
 - Supply equivalent authentication/trust configuration to the outbox producer and any remaining
   KafkaAdmin usage. Remove the local cancellation-topic `NewTopic` provisioning path once Common
-  tooling is ready to supply it.
+  tooling is ready to supply it. Retain the existing Spring Kafka producer and outbox architecture.
 - Update standalone Compose, IDE setup and tests. Preserve transactional outbox behavior,
   idempotent production, cancellation/expiry processing and recovery after broker failure.
 
@@ -356,6 +386,9 @@ permission to consume arbitrary groups. DLT inspection/replay uses an explicit o
 - Exercise actual cancellation → outbox → Kafka → Inventory release, expiry, duplicate suppression,
   DLT delivery, broker restart/outage recovery, observability and retained-volume recreation.
 - Do not weaken application authorization, disable idempotence or widen ACLs to make tests pass.
+
+Use the [fixture policy](security/kafka/policy.json) as the starting ACL contract for both service
+handoffs. Confirm it with the real Spring Kafka clients before normal-stack enforcement.
 
 References: [Kafka SASL/SCRAM](https://kafka.apache.org/43/security/authentication-using-sasl/),
 [Kafka ACLs](https://kafka.apache.org/43/security/authorization-and-acls/),

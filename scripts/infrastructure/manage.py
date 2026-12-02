@@ -9,6 +9,7 @@ from certificates import Certificates
 from delivery import DEPENDENCY_RECIPIENTS, deliver, host_files, prepare_host_files, verify_containers
 from state import IDENTITIES, SetupError, State, private_dir, private_file, require
 import redis
+import kafka
 
 
 def verify(state, dependency):
@@ -47,7 +48,9 @@ def main(args):
              (len(args) == 3 and args[:2] == ["recipients", "apply"]) or
              (len(args) == 3 and args[0] == "rotate-credential" and args[2] == "--local-only") or
              (dependency == "kafka" and args in (["certificates", "issue"], ["certificates", "renew"],
-                                                ["policy", "plan"], ["policy", "apply"])) or
+                                                ["policy", "plan"], ["policy", "apply"],
+                                                ["fixture", "down"], ["fixture", "logs"],
+                                                ["fixture", "topics"])) or
              (dependency == "redis" and (args in (["prepare"], ["check"], ["policy", "plan"],
                                                    ["policy", "apply"], ["policy", "verify"]) or
                                          (len(args) >= 3 and args[0] == "cli"))))
@@ -57,8 +60,6 @@ def main(args):
         require(IDENTITIES.get(args[1]) == dependency, "Credential does not belong to " + dependency)
     if args[:2] == ["recipients", "apply"] and len(args) == 3:
         require(args[2] in DEPENDENCY_RECIPIENTS[dependency], "Recipient does not belong to " + dependency)
-    if dependency == "kafka" and args[0] == "policy":
-        raise SetupError("Kafka policy enforcement is a later increment; local-kafka.sh owns its future setup")
     os.umask(0o077)
     state = State()
     try:
@@ -81,7 +82,21 @@ def main(args):
             print("Initialized " + dependency + " private state; existing credentials preserved.")
             return
         state.check_target()
-        if args[0] == "policy":
+        if dependency == "kafka" and args[0] in ("policy", "fixture"):
+            fixture = kafka.Fixture(state)
+            if args == ["policy", "apply"]:
+                verify(state, dependency)
+                fixture.apply()
+            elif args == ["policy", "plan"]:
+                if fixture.plan():
+                    sys.exit(2)
+            elif args == ["fixture", "down"]:
+                fixture.compose("down", "--remove-orphans")
+            elif args == ["fixture", "logs"]:
+                sys.stdout.buffer.write(fixture.compose("logs", "--tail", "100", "rentflow-kafka", "rentflow-kafka-exporter"))
+            else:
+                sys.stdout.buffer.write(fixture.tool("topics", "--list").stdout)
+        elif args[0] == "policy":
             if args[1] == "verify":
                 redis.verify_loaded(state)
             else:

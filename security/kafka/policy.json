@@ -1,0 +1,26 @@
+{
+  "topics": {
+    "rentflow.reservation.cancelled.v1": {"partitions": 3, "replicas": 1, "retention_ms": 604800000},
+    "rentflow.inventory.reservation-cancellation.dlt.v1": {"partitions": 3, "replicas": 1, "retention_ms": 2592000000}
+  },
+  "acls": {
+    "reservation-events": {
+      "topic:rentflow.reservation.cancelled.v1": ["Write"]
+    },
+    "inventory-events": {
+      "topic:rentflow.reservation.cancelled.v1": ["Read"],
+      "topic:rentflow.inventory.reservation-cancellation.dlt.v1": ["Write"],
+      "group:rentflow.inventory.reservation-cancellation.v1": ["Read"]
+    },
+    "kafka-monitor": {
+      "topic:rentflow.reservation.cancelled.v1": ["Describe"],
+      "topic:rentflow.inventory.reservation-cancellation.dlt.v1": ["Describe"],
+      "group:rentflow.inventory.reservation-cancellation.v1": ["Describe"]
+    },
+    "kafka-provisioner": {
+      "cluster": ["Alter", "Describe", "DescribeConfigs"],
+      "topic:rentflow.reservation.cancelled.v1": ["Create", "Describe", "DescribeConfigs"],
+      "topic:rentflow.inventory.reservation-cancellation.dlt.v1": ["Create", "Describe", "DescribeConfigs"]
+    }
+  }
+}

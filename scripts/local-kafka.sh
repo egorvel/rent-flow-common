@@ -36,6 +36,10 @@ Commands:
                  Check private Kafka files; optionally verify recipient container mounts.
   rotate-credential <identity> --local-only
                  Rotate an unprovisioned Kafka source credential only.
+  policy plan|apply
+                 Inspect or apply policy in an explicitly isolated Kafka fixture project.
+  fixture topics|logs|down
+                 Inspect or stop the secured fixture. Down retains Kafka storage.
   start          Start Kafka and wait until it is healthy.
   stop           Stop Kafka while preserving its data volume.
   status         Show the Kafka container status.
@@ -45,7 +49,7 @@ Commands:
                  Delete the local Kafka volume and start a fresh broker.
   help           Show this help.
 
-Kafka authentication/ACL/TLS activation and policy commands belong to a later increment.
+Normal stack Kafka security activation follows the application handoffs.
 EOF
 }
 
@@ -96,7 +100,7 @@ if (($# > 0)); then
 fi
 
 case "$COMMAND" in
-    init | recipients | certificates | verify | rotate-credential | policy)
+    init | recipients | certificates | verify | rotate-credential | policy | fixture)
         command -v python3 >/dev/null 2>&1 || fail "python3 is required for Kafka setup"
         exec python3 "${SCRIPT_DIR}/infrastructure/manage.py" kafka "$COMMAND" "$@"
         ;;
@@ -109,6 +113,11 @@ esac
 
 command -v docker >/dev/null 2>&1 || fail "docker is required"
 docker compose version >/dev/null 2>&1 || fail "Docker Compose is required"
+
+if [[ "${COMMAND}" =~ ^(start|reset|topics)$ ]] &&
+   [[ "${COMPOSE_PROJECT_NAME:-}" == rentflow-kafka-fixture-* ]]; then
+    fail "Use policy apply or fixture topics for an isolated secured Kafka project"
+fi
 
 case "$COMMAND" in
     start)

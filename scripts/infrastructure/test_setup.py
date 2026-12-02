@@ -207,7 +207,8 @@ class SetupTests(Fixture, unittest.TestCase):
     def test_setup_commands_are_scoped_to_their_dependency(self):
         before = self.sources()
         self.command("policy", "plan", code=2)
-        self.assertIn("later increment", self.command("policy", "apply", dependency="kafka", code=1))
+        self.assertIn("explicit absolute INFRASTRUCTURE_STATE_DIR",
+                      self.command("policy", "apply", dependency="kafka", code=1))
         self.command("policy", "apply", "redis", code=1)
         self.command("certificates", "issue", code=1)
         self.command("certificates", "issue", "redis", dependency="kafka", code=1)

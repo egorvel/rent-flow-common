@@ -130,11 +130,24 @@ class State:
         private_file(path)
         value = path.read_text().strip()
         require(bool(re.fullmatch(r"[A-Za-z0-9_-]{64}", value)), "Invalid stored credential; restore it explicitly")
-        binding = self.redis_binding(identity)
+        binding = self.credential_binding(identity)
         if binding:
             require(hashlib.sha256(value.encode()).hexdigest() == binding["credentials"][identity],
-                    "Reserved Redis credential changed; restore the original source file")
+                    "Reserved credential changed; restore the original source file")
         return value
+
+    def credential_binding(self, identity):
+        if identity in ("inventory-events", "reservation-events", "kafka-monitor", "kafka-provisioner"):
+            path = self.path / "kafka/provisioned.json"
+            if not path.exists() and not path.is_symlink():
+                require(not (self.path / "kafka/fixture/broker/bootstrap.properties").exists(),
+                        "Kafka provisioning record is missing; restore it explicitly")
+                return None
+            private_file(path)
+            binding = json.loads(path.read_text())
+            require(binding["project"] == self.target["project"], "Kafka credential binding belongs to another project")
+            return binding
+        return self.redis_binding(identity)
 
     def redis_binding(self, identity):
         if IDENTITIES.get(identity) != "redis":
@@ -156,12 +169,12 @@ class State:
                 continue
             path = self.path / "credentials" / (identity + ".password")
             if not path.exists() and not path.is_symlink():
-                require(not self.redis_binding(identity), "Reserved Redis credential is missing; restore it explicitly")
+                require(not self.credential_binding(identity), "Reserved credential is missing; restore it explicitly")
                 write(path, secrets.token_urlsafe(48) + "\n")
             self.credential(identity)
 
     def rotate(self, identity):
         self.credential(identity)
-        require(not self.redis_binding(identity),
-                "Local-only rotation is blocked for prepared/provisioned Redis users; coordinated rotation is a later increment")
+        require(not self.credential_binding(identity),
+                "Local-only rotation is blocked for provisioned users; coordinated rotation is a later increment")
         write(self.path / "credentials" / (identity + ".password"), secrets.token_urlsafe(48) + "\n")

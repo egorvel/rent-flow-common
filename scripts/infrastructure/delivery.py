@@ -128,6 +128,15 @@ def reader_image(state):
     return image(state, "rentflow-redis")
 
 
+def recipient_copy(state, path, value, uid, gid):
+    write(path, value)
+    run(["docker", "run", "--rm", "--network", "none", "--read-only", "--user", "0:0",
+         "--mount", "type=bind,src=" + str(path) + ",dst=/recipient",
+         "--entrypoint", "sh", reader_image(state), "-ec",
+         f"chown {uid}:{gid} /recipient; chmod 0400 /recipient"], "Recipient ownership setup")
+    private_file(path, uid=uid, mode=0o400)
+
+
 def runtime_user(state, name):
     service = RECIPIENTS[name]
     if service == "application":
@@ -182,13 +191,7 @@ def deliver(state, dependency, selected=None):
         mounts = []
         for filename, value in files.items():
             source = directory / filename
-            write(source, value)
-            # Mount only the selected copy; original secrets and CA private key remain outside.
-            run(["docker", "run", "--rm", "--network", "none", "--read-only", "--user", "0:0",
-                 "--mount", "type=bind,src=" + str(source) + ",dst=/recipient",
-                 "--entrypoint", "sh", reader_image(state), "-ec",
-                 f"chown {uid}:{gid} /recipient; chmod 0400 /recipient"], "Recipient ownership setup")
-            private_file(source, uid=uid, mode=0o400)
+            recipient_copy(state, source, value, uid, gid)
             if name == "redis":
                 target = "/run/secrets/" + ("redis_users_acl" if filename == "users.acl" else "redis_monitor_password")
             elif name == "redis-monitor":

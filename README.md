@@ -36,6 +36,8 @@ Private state lives in ignored `.secrets/security/` and `.secrets/infrastructure
 Set `INFRASTRUCTURE_STATE_DIR` in `.env` or the shell to use another infrastructure directory.
 Each dependency script owns its setup. `local-dev.sh` only manages the shared stack.
 Use `./scripts/local-kafka.sh init` for staged Kafka security files and certificates.
+For Inventory or Reservation security testing, use the
+[isolated secured Kafka fixture](SECURITY_SPEC.md#21-secured-kafka-fixture).
 
 | Dependency | Host address | Compose address |
 | --- | --- | --- |

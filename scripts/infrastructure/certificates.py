@@ -11,6 +11,7 @@ from state import IDENTITIES, SetupError, private_dir, private_file, require, ru
 CA_DAYS = 3650
 SERVER_DAYS = 90
 NAMES = {"kafka": ("rentflow-kafka", "localhost")}
+INTERNAL = {"kafka-broker", "kafka-controller"}
 
 
 def openssl(*args):
@@ -41,11 +42,15 @@ def _validate_pair(directory, ca=None, server=None):
     trust = ca / "cert.pem" if ca else directory / "cert.pem"
     openssl("verify", "-check_ss_sig", "-CAfile", trust, directory / "cert.pem")
     if server:
-        for name in NAMES[server]:
+        for name in NAMES["kafka"]:
             openssl("verify", "-purpose", "sslserver", "-verify_hostname", name,
                     "-CAfile", trust, directory / "cert.pem")
         openssl("verify", "-purpose", "sslserver", "-verify_ip", "127.0.0.1",
                 "-CAfile", trust, directory / "cert.pem")
+        if server in INTERNAL:
+            openssl("verify", "-purpose", "sslclient", "-CAfile", trust, directory / "cert.pem")
+            subject = openssl("x509", "-in", directory / "cert.pem", "-noout", "-subject", "-nameopt", "RFC2253")
+            require(subject.decode().strip() == "subject=CN=" + server, "Unexpected Kafka internal certificate principal")
 
 
 def make_pair(directory, *, ca=None, server=None):
@@ -61,11 +66,12 @@ def make_pair(directory, *, ca=None, server=None):
                 "-addext", "subjectKeyIdentifier=hash")
     else:
         openssl("req", "-new", "-sha256", "-key", key, "-out", directory / "request.pem",
-                "-subj", "/CN=" + NAMES[server][0])
+                "-subj", "/CN=" + (server if server in INTERNAL else NAMES["kafka"][0]))
+        usage = "serverAuth,clientAuth" if server in INTERNAL else "serverAuth"
         extension = "\n".join([
             "basicConstraints=critical,CA:FALSE", "keyUsage=critical,digitalSignature",
-            "extendedKeyUsage=serverAuth", "subjectKeyIdentifier=hash", "authorityKeyIdentifier=keyid,issuer",
-            "subjectAltName=" + ",".join("DNS:" + name for name in NAMES[server]) + ",IP:127.0.0.1", "",
+            "extendedKeyUsage=" + usage, "subjectKeyIdentifier=hash", "authorityKeyIdentifier=keyid,issuer",
+            "subjectAltName=" + ",".join("DNS:" + name for name in NAMES["kafka"]) + ",IP:127.0.0.1", "",
         ])
         write(directory / "extensions.cnf", extension)
         openssl("x509", "-req", "-sha256", "-in", directory / "request.pem", "-CA", ca / "cert.pem",
@@ -97,7 +103,8 @@ class Certificates:
         require(not pending.exists() and not pending.is_symlink(),
                 "Interrupted CA generation: inspect certificates/.ca.pending and restore/promote the original pair explicitly")
         dependents = any((self.state.path / "credentials" / (identity + ".password")).exists()
-                         for identity, dependency in IDENTITIES.items() if dependency == "kafka") or (self.root / "kafka").exists()
+                         for identity, dependency in IDENTITIES.items() if dependency == "kafka") or any(
+                             (self.root / name).exists() for name in (*NAMES, *INTERNAL))
         if not self.ca.exists() and not self.ca.is_symlink():
             require(not self.identity.exists() and not self.identity.is_symlink() and not dependents,
                     "CA is missing from existing state; restore the original CA explicitly")
@@ -110,7 +117,7 @@ class Certificates:
         self.validate_ca()
 
     def current(self, server):
-        require(server in NAMES, "Unknown server certificate")
+        require(server in NAMES or server in INTERNAL, "Unknown server certificate")
         directory = self.root / server
         private_dir(directory)
         pointer = directory / "current"
@@ -123,7 +130,7 @@ class Certificates:
         return result
 
     def issue(self, server, *, renew=False):
-        require(server == "kafka", "Only Kafka server certificates are supported")
+        require(server in NAMES or server in INTERNAL, "Only Kafka certificates are supported")
         self.validate_ca()
         directory = self.root / server
         private_dir(directory)
