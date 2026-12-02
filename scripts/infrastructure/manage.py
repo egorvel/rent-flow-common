@@ -5,7 +5,7 @@ import os
 import json
 import sys
 
-from certificates import Certificates
+from certificates import Certificates, LEAVES
 from delivery import DEPENDENCY_RECIPIENTS, deliver, host_files, prepare_host_files, verify_containers
 from state import IDENTITIES, SetupError, State, private_dir, private_file, require
 import redis
@@ -20,8 +20,6 @@ def verify(state, dependency):
         certificates = Certificates(state)
         require(not (certificates.root / ".ca.pending").exists(), "Interrupted CA setup requires explicit recovery")
         certificates.validate_ca()
-        for role in ("kafka", "kafka-broker", "kafka-controller"):
-            certificates.current(role)
     expected = host_files(state, dependency)
     directories = {filename.rsplit("/", 1)[0] for filename in expected}
     for directory_name in directories:
@@ -49,6 +47,7 @@ def main(args):
              (len(args) == 3 and args[:2] == ["recipients", "apply"]) or
              (len(args) == 3 and args[0] == "rotate-credential" and args[2] == "--local-only") or
              (dependency == "kafka" and args in (["certificates", "issue"], ["certificates", "renew"],
+                                                ["certificates", "renew", "--apply"],
                                                 ["policy", "plan"], ["policy", "apply"], ["start"], ["topics"])) or
              (dependency == "redis" and (args in (["prepare"], ["check"], ["policy", "plan"],
                                                    ["policy", "apply"], ["policy", "verify"]) or
@@ -73,7 +72,7 @@ def main(args):
                 certificates.init_ca()
             state.init_credentials(dependency)
             if dependency == "kafka":
-                for role in ("kafka", "kafka-broker", "kafka-controller"):
+                for role in LEAVES:
                     certificates.issue(role)
             prepare_host_files(state, dependency)
             if dependency == "redis":
@@ -124,9 +123,11 @@ def main(args):
                 redis.render(state)
             print("Rotated unprovisioned local source credential; refresh its recipient delivery explicitly.")
             print("This operation does not rotate any server identity or revoke authenticated connections.")
+        elif args == ["certificates", "renew", "--apply"]:
+            kafka.Kafka(state).renew_certificates()
         elif args[0] == "certificates":
             Certificates(state).issue("kafka", renew=args[1] == "renew")
-            print("Kafka development certificate prepared; run local-kafka.sh recipients apply kafka to refresh delivery.")
+            print("Kafka server certificate prepared on disk. Use certificates renew --apply to renew and load all three leaves.")
         elif args[0] == "recipients":
             verify(state, dependency)
             if dependency == "kafka":

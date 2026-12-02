@@ -774,24 +774,48 @@ independent random serials. Certificate generation and trust delivery apply only
 Redis TLS is excluded from the agreed infrastructure scope.
 
 `local-kafka.sh init` prepares the CA and the three Kafka certificates. Repeated initialization/issuance
-validates and preserves both. Verification warns within 30 days of expiry; expired/invalid material fails
-with a bounded diagnostic. No workstation/JVM global trust store is changed. Client files
+validates and preserves both. `local-kafka.sh verify` warns within 30 days of expiry for the CA
+and each leaf. Expired or invalid material fails with a bounded diagnostic. Client files
 reference only the CA certificate; no application or exporter receives a server or CA private key.
 Kafka's server recipient alone receives its leaf private key and broker/controller material.
 
-Explicit Kafka certificate renewal is:
+### Kafka certificate maintenance
+
+Keep a private copy of the three `current` references if you need to roll back.
+Renew and load the server, broker and controller certificates for the selected Compose project:
 
 ```bash
-./scripts/local-kafka.sh certificates renew
-./scripts/local-kafka.sh recipients apply kafka
-./scripts/local-kafka.sh verify --containers
+./scripts/local-kafka.sh certificates renew --apply
 ```
 
-Renewal creates a new leaf generation and atomically switches `current`, preserving the CA and
-previous private generations for recovery. It does not restart or reconfigure a server. Later
-TLS activation must define process reload/recreation and old-certificate handling. CA renewal
-and production certificate management remain separate operations; production must use different
-credentials and CA material.
+The command validates the existing development CA, prepares all three new key pairs, and updates
+their `current` references. It refreshes the broker recipient files, recreates Kafka on the existing
+volume, and waits for its authenticated health check. Kafka is running when the command succeeds.
+Client trust, credentials and ACLs carry over. The `certificates issue` and `certificates renew`
+commands prepare only the server certificate on disk.
+
+If the operation is interrupted, address the reported error and rerun `certificates renew --apply`
+for the same project and private state directory. Each attempt prepares a complete set and recreates
+the container, including when a previous attempt already refreshed the host files. The operation
+accepts expired leaves when their generation references and the original CA are still valid.
+
+To roll back, restore the previous `current` files for `certificates/kafka/`,
+`certificates/kafka-broker/` and `certificates/kafka-controller/` from a private backup. Keep the
+generation directories named by those references. With the original volume present, validate the
+pairs and reload them:
+
+```bash
+./scripts/local-kafka.sh verify
+./scripts/local-kafka.sh recipients apply kafka
+docker compose up --detach --no-deps --force-recreate rentflow-kafka
+./scripts/local-kafka.sh start
+```
+
+For missing private state, restore a backup matching the Compose project and retained Kafka data.
+Keep the original CA pair and fingerprint, source credentials and provisioning records together.
+Run `local-kafka.sh init` and `local-kafka.sh recipients apply` to refresh derived files. The
+recreation commands above load the restored state on the existing volume. Use separate credentials
+and CA material in production.
 
 ### Delivery and application handoff
 
@@ -825,9 +849,8 @@ application provisions the broker and refreshes the runtime recipients.
 
 `rotate-credential <identity> --local-only` explicitly replaces one **unprovisioned Phase 0** source
 credential and refreshes derived host files; `recipients apply` refreshes container copies afterward.
-The flag is mandatory. This operation never authenticates to a server, revokes a credential or
-closes a connection. Before later enforcement, replace this local-only lifecycle with coordinated
-server provisioning/rotation. Complete server rejection/reload/connection tests in increment 4.
+The flag is mandatory. Provisioned sources are bound to their server state, and the scripts reject
+local-only changes to them. Restore matching credentials from backup when needed.
 
 For interrupted initialization, rerun the affected dependency's `init`: its existing valid
 credentials are preserved, missing unreserved credentials are generated, and derived files are
@@ -841,8 +864,8 @@ complete pair is present, validate its key match/self-signature before explicitl
 `ca` only when that destination is absent. Otherwise restore the original complete pair from a
 private backup, including its `ca.sha256` record if missing. Never discard a previously distributed
 CA or silently generate a replacement.
-Leaf renewal retains earlier generations; an operator can explicitly restore a validated earlier
-`current` reference and refresh recipient copies. Setup/recovery never formats or resets a volume.
+Leaf renewal retains earlier generations. See [Kafka certificate maintenance](#kafka-certificate-maintenance)
+to restore and reload them on the existing volume.
 
 ### Acceptance
 
@@ -1030,30 +1053,20 @@ rendered secret source, so `.env` and exported `INFRASTRUCTURE_STATE_DIR` select
 
 Atomic replacement of a host file does not update an existing file bind mount. Policy updates
 therefore use explicit container recreation. Redis cache contents remain disposable and warm from
-PostgreSQL. Coordinated Redis/Kafka credential rotation and connection reload, plus Kafka
-certificate renewal/reload, remain later work.
+PostgreSQL. Provisioned Redis credentials remain bound to the private source files.
 
 ### Pricing handoff
 
-Common's existing Pricing image already imports `/run/secrets/`, so the two new mounts supply
-credentials without a Java change. IDE runs must add the two authentication property files from
-Common's `ide/pricing/` to Pricing's private `.secrets/ide/`, preserving its OAuth property.
-No Redis TLS configuration or trust files are needed.
+Pricing completed the Phase 2 handoff in `f61021c` and updated its local instructions in `1b05ff4`.
+Secured runs validate the file-backed `pricing-cache` username and password. Startup and readiness
+remain independent of Redis availability. Standalone Compose uses Common's ACL and recipient files
+with an authenticated Redis health check. IDE runs link the two Redis properties from Common's
+`ide/pricing/` into Pricing's private `.secrets/ide/` alongside its OAuth property.
 
-The separate Pricing request must:
-
-- Validate nonblank Redis username/password and required private-file delivery for secured runs,
-  without making a reachable Redis server a startup/readiness prerequisite.
-- Update its standalone Redis server/health/client Compose delivery and README to use the Common
-  policy/credentials contract rather than unauthenticated Redis or hardcoded passwords.
-- Extend its existing real Redis fixtures for single-cache and batch `MGET`, hits/misses, TTL,
-  mutation invalidation, cold startup, reconnect and visible authentication/ACL errors with
-  PostgreSQL fallback. Keep HTTP authorization before cache access and redact credentials from
-  exception output.
-- Run the owning repository's full Maven verification lifecycle and applicable container checks.
-
-This handoff is outstanding even when the unchanged Pricing image works in Common. In particular,
-the Pricing-owned secured-file validation and standalone configuration are not implemented here.
+Pricing's real Redis tests cover single-item and batch hits, TTL, invalidation, startup, reconnect,
+and PostgreSQL fallback on authentication and ACL errors. Pricing passed all 270 Maven tests and
+its standalone container smoke test. See the
+[Pricing verification record](../rent-flow-pricing/.specs/security/tasks.md#t4-verification--2026-11-30).
 
 ### Acceptance
 
@@ -1089,10 +1102,9 @@ Verification on 2026-11-30:
 After the isolated Redis and combined cache/monitoring checks passed, the requested early cutover
 was explicitly applied to the developer's local Common Redis. Its previously absent infrastructure
 state was initialized once, then explicit Redis policy application recreated only Redis because no affected
-callers were running. Anonymous `PING` was rejected and the authenticated monitor `PING` passed;
-the offline plan reported no pending application. No business-data volume was reset and no sibling
-repository was modified. Pricing follow-up, Kafka security and credential lifecycle verification
-remain outstanding. Redis TLS has been removed from the plan.
+callers were running. Anonymous `PING` was rejected and the authenticated monitor `PING` passed.
+The offline plan reported no pending application. The cutover preserved business-data volumes.
+Pricing completed its separate handoff as recorded above. Redis uses authenticated plaintext TCP.
 
 After the Redis TLS scope change, `INFRASTRUCTURE_CONTAINER_TESTS=1 python3 -m unittest discover
 -s scripts/infrastructure -p 'test_*.py' -v` passed all 22 tests. This includes obsolete TLS-file

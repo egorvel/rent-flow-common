@@ -31,7 +31,9 @@ Commands:
   recipients apply [name]
                  Refresh all Kafka recipients or just inventory, reservation, kafka-monitor or kafka.
   certificates issue|renew
-                 Issue or explicitly renew Kafka's development server certificate.
+                 Issue or renew Kafka's development server certificate on disk.
+  certificates renew --apply
+                 Renew all three Kafka leaves under the existing CA and recreate the broker.
   verify [--containers]
                  Check private Kafka files; optionally verify recipient container mounts.
   rotate-credential <identity> --local-only

@@ -11,7 +11,8 @@ from state import IDENTITIES, SetupError, private_dir, private_file, require, ru
 CA_DAYS = 3650
 SERVER_DAYS = 90
 NAMES = {"kafka": ("rentflow-kafka", "localhost")}
-INTERNAL = {"kafka-broker", "kafka-controller"}
+INTERNAL = ("kafka-broker", "kafka-controller")
+LEAVES = ("kafka", *INTERNAL)
 
 
 def openssl(*args):
@@ -104,7 +105,7 @@ class Certificates:
                 "Interrupted CA generation: inspect certificates/.ca.pending and restore/promote the original pair explicitly")
         dependents = any((self.state.path / "credentials" / (identity + ".password")).exists()
                          for identity, dependency in IDENTITIES.items() if dependency == "kafka") or any(
-                             (self.root / name).exists() for name in (*NAMES, *INTERNAL))
+                             (self.root / name).exists() for name in LEAVES)
         if not self.ca.exists() and not self.ca.is_symlink():
             require(not self.identity.exists() and not self.identity.is_symlink() and not dependents,
                     "CA is missing from existing state; restore the original CA explicitly")
@@ -116,21 +117,29 @@ class Certificates:
             write(self.identity, hashlib.sha256((self.ca / "cert.pem").read_bytes()).hexdigest() + "\n")
         self.validate_ca()
 
-    def current(self, server):
-        require(server in NAMES or server in INTERNAL, "Unknown server certificate")
+    def _current_generation(self, server):
+        require(server in LEAVES, "Unknown Kafka certificate")
         directory = self.root / server
         private_dir(directory)
         pointer = directory / "current"
         private_file(pointer)
         generation = pointer.read_text().strip()
         require(bool(re.fullmatch(r"[a-f0-9]{32}", generation)), "Invalid certificate generation reference")
-        result = directory / generation
+        return directory / generation
+
+    def current(self, server):
+        result = self._current_generation(server)
         self.validate_ca()
         validate_pair(result, self.ca, server)
         return result
 
+    def _new_generation(self, server):
+        target = self.root / server / secrets.token_hex(16)
+        make_pair(target, ca=self.ca, server=server)
+        return target
+
     def issue(self, server, *, renew=False):
-        require(server in NAMES or server in INTERNAL, "Only Kafka certificates are supported")
+        require(server in LEAVES, "Only Kafka certificates are supported")
         self.validate_ca()
         directory = self.root / server
         private_dir(directory)
@@ -139,18 +148,29 @@ class Certificates:
             return self.current(server)
         # An explicit renewal can replace an expired leaf, but never an inconsistent CA.
         if renew:
-            private_file(pointer)
-            require(bool(re.fullmatch(r"[a-f0-9]{32}\n?", pointer.read_text())),
-                    "Invalid certificate generation reference")
-        generation = secrets.token_hex(16)
-        target = directory / generation
-        make_pair(target, ca=self.ca, server=server)
-        write(pointer, generation + "\n")
+            self._current_generation(server)
+        target = self._new_generation(server)
+        write(pointer, target.name + "\n")
         return target
 
+    def renew_leaves(self):
+        pending = self.root / ".ca.pending"
+        require(not pending.exists() and not pending.is_symlink(), "Interrupted CA setup requires explicit recovery")
+        self.validate_ca()
+        for server in LEAVES:
+            self._current_generation(server)
+        # Stage every valid key pair before publishing any pointers. If publication is interrupted,
+        # any mix of the old and new leaves still uses the same CA and the same principals.
+        generations = [self._new_generation(server) for server in LEAVES]
+        for generation in generations:
+            write(generation.parent / "current", generation.name + "\n")
+
     def check_expiry(self):
-        for label, directory in (("CA", self.ca), ("Kafka server", self.current("kafka"))):
+        labels = ("Kafka server", "Kafka broker", "Kafka controller")
+        leaves = [(label, self.current(role)) for label, role in zip(labels, LEAVES)]
+        for label, directory in [("CA", self.ca), *leaves]:
             result = subprocess.run(["openssl", "x509", "-in", str(directory / "cert.pem"),
                 "-checkend", str(30 * 86400), "-noout"], capture_output=True)
             if result.returncode:
-                print("WARNING: " + label + " certificate expires within 30 days; renew explicitly")
+                action = "Plan CA replacement separately" if label == "CA" else "Run local-kafka.sh certificates renew --apply"
+                print(f"WARNING: {label} certificate expires within 30 days. {action}.")

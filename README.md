@@ -100,8 +100,12 @@ infrastructure state directory. Set `KAFKA_BOOTSTRAP_SERVERS` if you changed `KA
 | `./scripts/local-postgres.sh help` | PostgreSQL commands |
 | `./scripts/local-kafka.sh policy plan\|apply` | Inspect or apply Kafka users, ACLs and topics |
 | `./scripts/local-kafka.sh topics` | List Kafka topics using the monitor identity |
+| `./scripts/local-kafka.sh verify` | Check private Kafka state and certificate expiry |
+| `./scripts/local-kafka.sh certificates renew --apply` | Renew Kafka certificates and recreate the broker on the existing volume |
 | `./scripts/local-keycloak.sh help` | Identity management and browser verification |
 | `./scripts/local-redis.sh help` | Redis setup, ACLs, credentials and inspection |
+
+See the [Kafka certificate recovery procedure](SECURITY_SPEC.md#kafka-certificate-maintenance).
 
 PostgreSQL/Kafka `reset` deletes their volumes. `docker compose --profile observability down`
 preserves volumes; adding `--volumes` deletes data, including identity and telemetry storage.

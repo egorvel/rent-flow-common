@@ -1,10 +1,9 @@
 # Kafka and Redis security implementation plan
 
-Status: Common increments 0 and 1 implemented. Increment 2 Common preparation and early Redis
-enforcement are implemented; Pricing-owned validation, standalone configuration and service tests
-remain outstanding. Increment 3 is implemented across Common, Inventory and Reservation. Normal
-Compose and IDE runs use secured Kafka, and acceptance runs use that configuration in disposable
-projects. Increment 4 remains proposed.
+Status: Common increments 0 and 1 are implemented. Increment 2 is complete across Common and
+Pricing. Increment 3 is implemented across Common, Inventory and Reservation. Normal Compose and
+IDE runs use secured Kafka, and acceptance runs use that configuration in disposable projects.
+Increment 4 implements explicit local Kafka certificate maintenance in Common.
 
 Implement service identities and permissions for Redis/Kafka, and encrypted Kafka connections during local development,
 then carry the same security model into production with different credentials, certificates
@@ -30,18 +29,17 @@ Kafka TLS remains in scope.
 | --- | --- | --- |
 | 0. Shared setup | Common | Repeatable private credential/certificate generation and delivery |
 | 1. Network restrictions | Common | Required connections work; unrelated containers cannot reach Redis/Kafka |
-| 2. Redis users and ACLs | Common preparation + requested early enforcement → Pricing follow-up | Cache works with restricted credentials; unauthorized operations fail |
+| 2. Redis users and ACLs | Common preparation and early enforcement → Pricing adoption | Cache works with restricted credentials; unauthorized operations fail |
 | 3. Kafka identities, ACLs and TLS | Common preparation → Inventory → Reservation → coordinated Common enforcement and cleanup | Normal stack uses secured Kafka for publication, consumption, DLT and recovery |
-| 4. Lifecycle and integrated verification | Common tooling → affected services → integrated checks | Credential rotation/recovery, Kafka certificate renewal and complete stack acceptance |
+| 4. Local Kafka certificate maintenance | Common tooling and recovery instructions | Kafka leaf renewal on the existing volume with the same development CA |
 
 Common preparation creates configuration, tooling and isolated fixtures. Enable a dependency's
 new security requirements in the normal stack only after its callers and operational tools are
 ready. Keep each intermediate default stack usable and run the applicable completion gate.
 Prepared service changes must remain compatible with the existing stack until the coordinated
 configuration cutover; the completed secured setup must have no automatic unauthenticated fallback.
-For increment 2, the user explicitly requested immediate Redis authentication. Common now supplies
-the existing Pricing image's supported credential properties, authenticated health checks and
-exporter configuration together; Pricing-owned setup validation and standalone support follow.
+In increment 2, Common enabled Redis authentication for the existing Pricing image. Pricing then
+added required credential-file validation, standalone support and service tests.
 
 ## 0. Prepare credentials, certificates and local tooling
 
@@ -107,8 +105,8 @@ Kafka server certificates last 90 days, with expiry warnings within 30 days. See
 [implementation contract and acceptance](SECURITY_SPEC.md#18-infrastructure-phase-0--2026-11-26)
 for staged property files, delivery, rotation limits and recovery.
 
-**Still to finalize:** complete coordinated server credential and certificate
-rotation and reload verification during increment 4; initialization never performs implicit rotation.
+Increment 4 loads renewed Kafka certificates during explicit maintenance. Initialization prepares
+and validates private state.
 
 **Verify:** fresh initialization, repeat initialization, interrupted setup recovery, appropriate
 file permissions and intended runtime-user container readability. Reinitialization preserves
@@ -194,13 +192,11 @@ References: [Compose networks](https://docs.docker.com/reference/compose-file/ne
 
 ## 2. Introduce Redis users and ACLs
 
-**Order: Common preparation and requested early enforcement → Pricing follow-up.**
+**Order: Common preparation and early enforcement → Pricing adoption.**
 
-Common preparation and normal-stack Redis authentication are implemented. The user explicitly
-requested enforcement before the separate Pricing task. Common mounts username/password through
-Pricing's existing Spring config-tree import, so its current image works with restricted credentials.
-Pricing-owned required-file validation, standalone configuration and service tests remain pending;
-the full increment is not complete. See the
+Phase 2 is complete. Common provisions Redis ACLs and mounts the restricted credentials through
+Pricing's Spring config-tree import. Pricing validates the credential files, uses the same ACL
+contract in standalone Compose, and documents IDE setup. See the
 [implementation and handoff contract](SECURITY_SPEC.md#20-infrastructure-phase-2-common-preparation-and-early-redis-enforcement--2026-11-30).
 
 | Decision | Agreed approach |
@@ -242,11 +238,9 @@ the full increment is not complete. See the
 
 ### Pricing changes
 
-- Configure Redis username/password through supported Spring configuration, using private
-  files for credentials. Update IDE instructions and standalone Compose delivery as well. Enable
-  required credential-file validation for secured runs. Common already enables authentication;
-  standalone and IDE instructions must now follow that contract. Missing files must produce a
-  configuration error without making Redis availability a startup/readiness requirement.
+- Pricing loads Redis credentials from private Spring config-tree files in Common Compose,
+  standalone Compose, and IDE runs. Secured startup reports a configuration error for missing
+  credentials. Application startup and readiness remain independent of Redis availability.
 - Test the actual `RedisCacheManager` and batch `RedisTemplate` paths with the restricted user.
   Include cache hits, misses, TTL, mutation invalidation and connection initialization. Retain the
   existing cache architecture; do not replace it with a custom Redis authentication/client layer.
@@ -280,7 +274,10 @@ ordinary startup never applies pending changes.
 **Common acceptance:** 18 infrastructure regression tests and three focused Redis tests passed.
 The combined suite reported **`Combined container smoke verification passed`**, including real
 single/batch cache hits, Redis outage recovery, authenticated exporter scrapes and retained-volume
-recreation. Pricing must still complete its owned acceptance above.
+recreation.
+
+Pricing passed 270 Maven tests and its standalone container smoke test. See the
+[Pricing verification record](../rent-flow-pricing/.specs/security/tasks.md#t4-verification--2026-11-30).
 
 References: [Redis ACLs](https://redis.io/docs/latest/operate/oss_and_stack/management/security/acl/),
 [Redis security](https://redis.io/docs/latest/operate/oss_and_stack/management/security/),
@@ -305,7 +302,7 @@ removes the temporary fixture setup in the same cutover.
 | Production direction | Leave managed Kafka versus Kubernetes-operated Kafka open. Reuse application configuration, permission/topic contracts and test scenarios; expect deployment, secret delivery and broker provisioning to change. |
 
 **Command ownership:** extend `scripts/local-kafka.sh` with Kafka policy plan/apply, identity/ACL
-and topic provisioning, secured inspection and later coordinated rotation. It already owns Kafka
+and topic provisioning, secured inspection and certificate maintenance. It already owns Kafka
 management and Phase 0 preparation/certificate operations. Do not add setup/policy commands or an
 optional `kafka` target to `local-dev.sh`; that script remains whole-stack lifecycle orchestration.
 Policy commands take no dependency target. At enforcement they manage Kafka for the selected
@@ -331,7 +328,7 @@ Compose project, including the default local project and disposable test project
 - Design and rehearse both fresh-volume and retained-volume credential provisioning. Preserve
   cluster ID, topics and messages; never reformat an existing metadata/data volume implicitly.
   Reserve provisioned Kafka credentials and block local-only source rotation before they can
-  diverge from server state. Coordinated credential rotation/reload remains in increment 4.
+  diverge from server state.
 - Prepare an isolated secured broker fixture for the two services' implementation work.
 
 ### Local topic provisioning contract
@@ -424,24 +421,18 @@ References: [Kafka SASL/SCRAM](https://kafka.apache.org/43/security/authenticati
 [Kafka TLS](https://kafka.apache.org/43/security/encryption-and-authentication-using-ssl/),
 [Kafka listeners](https://kafka.apache.org/43/security/listener-configuration/).
 
-## 4. Verify credential lifecycle and the operational workflow
+## 4. Complete local Kafka certificate maintenance
 
-**Order: Common tooling → affected service repositories → Common integrated verification.**
-
-- **Common, then affected service repositories:** finish explicit per-identity credential and
-  reload procedures for Redis and Kafka, including necessary connection-pool or process restarts.
-  Verify old credentials are rejected on new connections and other identities still work. Document
-  how existing authenticated connections are handled; file replacement does not imply hot reload.
-- **Common and Kafka clients:** complete Kafka certificate renewal/reload and trust/hostname
-  verification, preserving the CA unless an explicit CA migration is requested. Redis remains on
-  authenticated plaintext TCP; no Redis certificate generation, trust delivery or TLS tests are needed.
-- **Pricing:** verify cache reconnection after credential changes and Redis recreation for both
-  single-item and batch operations, retaining visible degradation and PostgreSQL fallback.
-- Rehearse first-time setup, ordinary stop/start, IDE runs, command-line inspection, interrupted
-  provisioning recovery and retained-volume recreation. No daily password copying, repeated
-  certificate generation, global trust-store modification or data reset should be needed.
-- Keep local and production secrets/CAs separate. Production can reuse the permission contracts
-  and tests while supplying credentials/certificates through its own deployment secret manager.
+- Run `local-kafka.sh certificates renew --apply` to renew the server, broker and controller
+  certificates under the existing development CA, refresh the broker's mounted files, and recreate
+  it on the existing volume. The existing authenticated health check confirms readiness. A brief
+  interruption is acceptable for local development.
+- Document expiry warnings, recovery from an interrupted renewal, and how to restore matching
+  private state and a previous valid certificate generation while preserving the Kafka volume.
+- Keep Redis and Kafka passwords stable and retain the guard against local-only changes to
+  provisioned credentials. Leave coordinated password rotation outside this plan.
+- Use the existing verification suites and acceptance rules below. Dedicated certificate renewal
+  tests are outside the scope of this increment.
 
 ## Verification and delivery rules
 

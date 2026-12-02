@@ -8,6 +8,7 @@ import re
 import subprocess
 import time
 
+from certificates import Certificates
 from delivery import deliver
 from state import ROOT, SetupError, private_file, require
 
@@ -151,12 +152,28 @@ class Kafka:
         return execute(self.command + ["exec", "-T", "rentflow-kafka", "test", "-f", READY],
                        "Kafka readiness", env=self.env, check=False).returncode == 0
 
-    def start(self):
+    def start(self, *, recreate=False):
         require((self.state.path / "kafka/provisioned.json").is_file(),
                 "Kafka policy is pending; run local-kafka.sh init and local-kafka.sh policy apply")
-        self.compose("up", "--detach", "--no-deps", "rentflow-kafka")
+        options = ["--force-recreate"] if recreate else []
+        self.compose("up", "--detach", "--no-deps", *options, "rentflow-kafka")
         require(self.ready(), "Kafka policy is pending on this volume; run local-kafka.sh policy apply")
         self.wait_healthy()
+
+    def renew_certificates(self):
+        require(self.state.credential_binding(BOOTSTRAP),
+                "Kafka policy is pending; run local-kafka.sh policy apply before live renewal")
+        for identity in self.policy["acls"]:
+            self.state.credential(identity)
+        volume = self.state.config["volumes"]["rentflow-kafka-data"]["name"]
+        require(execute(["docker", "volume", "inspect", "--format", "{{.Name}}", volume],
+                        "Kafka volume inspection", check=False).returncode == 0,
+                "Expected Kafka volume is unavailable; check the Docker connection and restore storage before renewal")
+        Certificates(self.state).renew_leaves()
+        deliver(self.state, "kafka", "kafka")
+        print("Recreating Kafka on its existing volume to load the renewed certificates", flush=True)
+        self.start(recreate=True)
+        print("Kafka server, broker and controller certificates renewed under the existing development CA.")
 
     def wait_healthy(self):
         container = self.compose("ps", "--quiet", "rentflow-kafka").decode().strip()
